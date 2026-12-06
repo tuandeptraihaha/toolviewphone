@@ -28,6 +28,7 @@ typedef PVIOHIDEventRef (*PV_IOHIDEventCreateKeyboardEvent)(
     uint32_t usage, Boolean down, uint32_t flags);
 typedef void (*PV_IOHIDEventAppendEvent)(PVIOHIDEventRef parent, PVIOHIDEventRef child, uint32_t options);
 typedef void (*PV_IOHIDEventSetIntegerValue)(PVIOHIDEventRef event, uint32_t field, CFIndex value);
+typedef void (*PV_IOHIDEventSetFloatValue)(PVIOHIDEventRef event, uint32_t field, double value);
 typedef void (*PV_IOHIDEventSetSenderID)(PVIOHIDEventRef event, uint64_t senderID);
 typedef void (*PV_IOHIDEventSystemClientDispatchEvent)(PVIOHIDEventSystemClientRef client, PVIOHIDEventRef event);
 
@@ -37,6 +38,7 @@ static PV_IOHIDEventCreateDigitizerFingerEvent fn_IOHIDEventCreateDigitizerFinge
 static PV_IOHIDEventCreateKeyboardEvent fn_IOHIDEventCreateKeyboardEvent = NULL;
 static PV_IOHIDEventAppendEvent fn_IOHIDEventAppendEvent = NULL;
 static PV_IOHIDEventSetIntegerValue fn_IOHIDEventSetIntegerValue = NULL;
+static PV_IOHIDEventSetFloatValue fn_IOHIDEventSetFloatValue = NULL;
 static PV_IOHIDEventSetSenderID fn_IOHIDEventSetSenderID = NULL;
 static PV_IOHIDEventSystemClientDispatchEvent fn_IOHIDEventSystemClientDispatchEvent = NULL;
 
@@ -58,6 +60,7 @@ static PV_IOHIDEventSystemClientDispatchEvent fn_IOHIDEventSystemClientDispatchE
             fn_IOHIDEventCreateKeyboardEvent = (PV_IOHIDEventCreateKeyboardEvent)dlsym(iokit, "IOHIDEventCreateKeyboardEvent");
             fn_IOHIDEventAppendEvent = (PV_IOHIDEventAppendEvent)dlsym(iokit, "IOHIDEventAppendEvent");
             fn_IOHIDEventSetIntegerValue = (PV_IOHIDEventSetIntegerValue)dlsym(iokit, "IOHIDEventSetIntegerValue");
+            fn_IOHIDEventSetFloatValue = (PV_IOHIDEventSetFloatValue)dlsym(iokit, "IOHIDEventSetFloatValue");
             fn_IOHIDEventSetSenderID = (PV_IOHIDEventSetSenderID)dlsym(iokit, "IOHIDEventSetSenderID");
             fn_IOHIDEventSystemClientDispatchEvent = (PV_IOHIDEventSystemClientDispatchEvent)dlsym(iokit, "IOHIDEventSystemClientDispatchEvent");
         }
@@ -104,29 +107,34 @@ static PV_IOHIDEventSystemClientDispatchEvent fn_IOHIDEventSystemClientDispatchE
     double y = fmax(0.0, fmin(1.0, (double)normY));
     uint64_t ts = mach_absolute_time();
 
-    Boolean inRange = (action == PVTouchDown || action == PVTouchMove);
     Boolean isTouch = (action == PVTouchDown || action == PVTouchMove);
-    uint32_t eventMask = (action == PVTouchMove) ? 0x04 /* Position */ : 0x03 /* Range | Touch */;
+    // Parent hand masks matching iOS backboardd expectations:
+    // Down/Up: Touch | Identity (0x22), Move: Position | Attribute (0x44)
+    uint32_t parentMask = (action == PVTouchMove) ? 0x44 : 0x22;
+    uint32_t childMask = (action == PVTouchMove) ? 0x44 : 0x23;
 
     PVIOHIDEventRef parent = fn_IOHIDEventCreateDigitizerEvent(
-        kCFAllocatorDefault, ts, 3 /* Hand */, 0, 0, eventMask, 0,
-        0, 0, 0, 0, 0, inRange, isTouch, 0
+        kCFAllocatorDefault, ts, 3 /* Hand */, 0, 0, parentMask, 0,
+        0, 0, 0, 0, 0, 0 /* isRange */, isTouch, 0
     );
     if (!parent) return;
 
     if (fn_IOHIDEventSetIntegerValue) {
+        fn_IOHIDEventSetIntegerValue(parent, 4 /* kIOHIDEventFieldIsBuiltIn */, 1);
         fn_IOHIDEventSetIntegerValue(parent, 0xB0019 /* DigitizerIsDisplayIntegrated */, 1);
     }
 
-    uint32_t fingerIdx = (fingerId == 0) ? 1 : (uint32_t)fingerId;
+    uint32_t fingerIdx = (fingerId == 0) ? 2 : (uint32_t)(fingerId + 1);
     PVIOHIDEventRef child = fn_IOHIDEventCreateDigitizerFingerEvent(
-        kCFAllocatorDefault, ts, fingerIdx, fingerIdx, eventMask,
-        x, y, 0.0, isTouch ? 1.0 : 0.0, 0.0, inRange, isTouch, 0
+        kCFAllocatorDefault, ts, fingerIdx, fingerIdx, childMask,
+        x, y, 0.0, 0.0, 90.0, isTouch, isTouch, 0
     );
 
     if (child) {
-        if (fn_IOHIDEventSetIntegerValue) {
-            fn_IOHIDEventSetIntegerValue(child, 0xB0019, 1);
+        if (fn_IOHIDEventSetFloatValue) {
+            double radius = isTouch ? 5.0 : 0.0;
+            fn_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, radius);
+            fn_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, radius);
         }
         if (fn_IOHIDEventAppendEvent) {
             fn_IOHIDEventAppendEvent(parent, child, 0);

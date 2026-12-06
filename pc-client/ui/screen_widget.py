@@ -1,6 +1,7 @@
 # pc-client/ui/screen_widget.py
 """Interactive iOS screen canvas with aspect-ratio mapping and mouse/touch injection."""
 
+import time
 from typing import Optional, Tuple
 
 from PyQt6.QtCore import QPointF, QRect, Qt, QTimer, pyqtSignal
@@ -23,6 +24,8 @@ class ScreenWidget(QWidget):
         self._pixmap: Optional[QPixmap] = None
         self._frame_rect = QRect()
         self._dragging = False
+        self._last_norm: Tuple[float, float] = (0.5, 0.5)
+        self._last_move_ts: float = 0.0
         self._ripple_pos: Optional[QPointF] = None
         self._ripple_alpha = 0
         self._fps_text = ""
@@ -31,7 +34,7 @@ class ScreenWidget(QWidget):
 
         self.setMinimumSize(220, 420)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.setMouseTracking(True)
+        self.setMouseTracking(False)
 
         self._ripple_timer = QTimer(self)
         self._ripple_timer.timeout.connect(self._tick_ripple)
@@ -77,12 +80,12 @@ class ScreenWidget(QWidget):
         y = 24 + (avail_h - scaled.height()) // 2
         return QRect(x, y, scaled.width(), scaled.height())
 
-    def _map_to_normalized(self, pos: QPointF) -> Optional[Tuple[float, float]]:
+    def _map_to_normalized(self, pos: QPointF, clamp: bool = False) -> Optional[Tuple[float, float]]:
         if self._frame_rect.isEmpty():
             return None
         nx = (pos.x() - self._frame_rect.left()) / max(1, self._frame_rect.width())
         ny = (pos.y() - self._frame_rect.top()) / max(1, self._frame_rect.height())
-        if nx < -0.02 or nx > 1.02 or ny < -0.02 or ny > 1.02:
+        if not clamp and (nx < -0.02 or nx > 1.02 or ny < -0.02 or ny > 1.02):
             return None
         return max(0.0, min(1.0, nx)), max(0.0, min(1.0, ny))
 
@@ -133,9 +136,11 @@ class ScreenWidget(QWidget):
             return
 
         if event.button() == Qt.MouseButton.LeftButton and self.device_key:
-            coords = self._map_to_normalized(event.position())
+            coords = self._map_to_normalized(event.position(), clamp=False)
             if coords:
                 self._dragging = True
+                self._last_norm = coords
+                self._last_move_ts = time.monotonic()
                 self._ripple_pos = event.position()
                 self._ripple_alpha = 180
                 self._ripple_timer.start(25)
@@ -143,17 +148,22 @@ class ScreenWidget(QWidget):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._dragging and self.device_key:
-            coords = self._map_to_normalized(event.position())
+            coords = self._map_to_normalized(event.position(), clamp=True)
             if coords:
-                self._ripple_pos = event.position()
-                self._ripple_alpha = 140
-                self.touch_event.emit(self.device_key, int(TouchAction.MOVE), coords[0], coords[1])
+                self._last_norm = coords
+                now = time.monotonic()
+                if now - self._last_move_ts >= 0.014:
+                    self._last_move_ts = now
+                    self._ripple_pos = event.position()
+                    self._ripple_alpha = 140
+                    self.touch_event.emit(self.device_key, int(TouchAction.MOVE), coords[0], coords[1])
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._dragging and self.device_key:
             self._dragging = False
-            coords = self._map_to_normalized(event.position())
-            nx, ny = coords if coords else (0.5, 0.5)
+            coords = self._map_to_normalized(event.position(), clamp=True)
+            nx, ny = coords if coords else self._last_norm
+            self.touch_event.emit(self.device_key, int(TouchAction.MOVE), nx, ny)
             self.touch_event.emit(self.device_key, int(TouchAction.UP), nx, ny)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
