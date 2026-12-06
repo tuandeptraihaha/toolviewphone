@@ -12,27 +12,27 @@ permissions:
 
 jobs:
   build-deb:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y dpkg-dev bzip2 gzip ldid fakeroot curl unzip clang
+          brew install ldid dpkg xz
 
       - name: Setup Theos & iOS SDK
         run: |
-          git clone --recursive https://github.com/theos/theos.git /opt/theos
-          mkdir -p /opt/theos/sdks
-          curl -L https://github.com/xybp888/iOS-SDKs/releases/download/iOS-SDKs/iPhoneOS16.5.sdk.tar.xz -o /tmp/sdk.tar.xz
-          tar -xf /tmp/sdk.tar.xz -C /opt/theos/sdks
+          THEOS_DIR="${{ runner.temp }}/theos"
+          git clone --recursive https://github.com/theos/theos.git "$THEOS_DIR"
+          mkdir -p "$THEOS_DIR/sdks"
+          curl -fsSL https://github.com/xybp888/iOS-SDKs/releases/download/iOS-SDKs/iPhoneOS16.5.sdk.tar.xz -o "${{ runner.temp }}/sdk.tar.xz"
+          tar -xf "${{ runner.temp }}/sdk.tar.xz" -C "$THEOS_DIR/sdks"
 
       - name: Build Rootless & Rootful .deb packages
         working-directory: ios-tweak
         env:
-          THEOS: /opt/theos
+          THEOS: ${{ runner.temp }}/theos
         run: |
           mkdir -p dist-debs
           # Rootless (Dopamine / palera1n rootless - iphoneos-arm64)
@@ -42,7 +42,7 @@ jobs:
 
           # Rootful (checkra1n / unc0ver / palera1n rootful - iphoneos-arm)
           make clean || true
-          sed 's/Architecture: iphoneos-arm64/Architecture: iphoneos-arm/' control > control.tmp && mv control.tmp control
+          sed -i.bak 's/Architecture: iphoneos-arm64/Architecture: iphoneos-arm/' control && rm -f control.bak
           make package THEOS_PACKAGE_SCHEME= FINALPACKAGE=1
           cp packages/*.deb dist-debs/
 
@@ -66,6 +66,7 @@ jobs:
   deploy-pages:
     needs: build-deb
     runs-on: ubuntu-latest
+    continue-on-error: true
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
