@@ -46,13 +46,6 @@ def encode_json_packet(msg_type: int, data: Dict[str, Any]) -> bytes:
     return encode_packet(msg_type, payload)
 
 
-def encode_touch_packet(action: int, norm_x: float, norm_y: float, finger_id: int = 1) -> bytes:
-    nx = max(0.0, min(1.0, float(norm_x)))
-    ny = max(0.0, min(1.0, float(norm_y)))
-    payload = struct.pack("<BffB", int(action), nx, ny, int(finger_id) & 0xFF)
-    return encode_packet(MsgType.TOUCH_EVENT, payload)
-
-
 def encode_multi_touch_packet(fingers: List[Tuple[int, int, float, float]]) -> bytes:
     """Encode 1..5 fingers: each tuple is (finger_id, action, norm_x, norm_y)."""
     clamped = fingers[:5]

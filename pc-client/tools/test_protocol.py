@@ -77,21 +77,22 @@ def run_tests() -> None:
     assert events["connected"], "Client did not receive HELLO_INFO"
     assert events["frames"] >= 2, f"Expected >=2 video frames, got {events['frames']}"
 
-    # Send touch, key, text
-    client.send_touch(TouchAction.DOWN, 0.25, 0.75)
-    client.send_touch(TouchAction.MOVE, 0.50, 0.50)
-    client.send_touch(TouchAction.UP, 0.50, 0.50)
+    # Send touch simulation commands, multi-touch chord, key, text, clipboard
+    sim = TouchSimulator(client)
+    sim.tap(0.5, 0.5)
+    sim.swipe(0.8, 0.5, 0.2, 0.5)
+    sim.long_press(0.5, 0.5)
+    sim.pinch(zoom_in=True)
+    sim.rotate(angle_deg=45.0)
+    sim.multi_touch([
+        {"id": 1, "x1": 0.30, "y1": 0.40, "x2": 0.20, "y2": 0.30, "delay_ms": 0, "duration_ms": 300},
+        {"id": 2, "x1": 0.70, "y1": 0.60, "x2": 0.80, "y2": 0.70, "delay_ms": 0, "duration_ms": 300},
+    ])
+    sim.multi_touch_down([(0.4, 0.4), (0.6, 0.6)])
+    sim.multi_touch_up([(0.3, 0.3), (0.7, 0.7)])
     client.send_key_action("home")
     client.send_text("hello phoneview", submit=True)
     client.send_clipboard("pc_clip_123")
-    client.send_multi_touch([(1, TouchAction.DOWN, 0.4, 0.4), (2, TouchAction.DOWN, 0.6, 0.6)])
-    client.send_multi_touch([(1, TouchAction.UP, 0.3, 0.3), (2, TouchAction.UP, 0.7, 0.7)])
-    sim = TouchSimulator(client)
-    sim.tap(0.5, 0.5)
-    sim.long_press(0.5, 0.5)
-    sim.swipe_direction("left")
-    sim.pinch(zoom_in=True)
-    sim.rotate(angle_deg=45.0)
 
     # Enqueue 3 videos (batch multi-video push)
     for idx, p in enumerate(tmp_files, start=1):
@@ -120,9 +121,9 @@ def run_tests() -> None:
     assert done_ev.is_set(), "Timed out waiting for 3 batch videos"
     assert all(ok for _, ok, _ in events["done"]), f"Video upload failed: {events['done']}"
     assert len(server.received_videos) == 3, f"Expected 3 received videos, got {len(server.received_videos)}"
-    assert len(server.touch_log) == 7, f"Expected 7 touch events (3 single + 4 multi), got {server.touch_log}"
+    assert len(server.touch_log) == 4, f"Expected 4 multi-touch chord events, got {server.touch_log}"
     assert "home" in server.key_log, f"Expected 'home' key action, got {server.key_log}"
-    for g in ("tap", "long_press", "swipe", "pinch", "rotate"):
+    for g in ("tap", "long_press", "swipe", "pinch", "rotate", "multi_touch"):
         assert f"gesture:{g}" in server.key_log, f"Missing gesture:{g} in {server.key_log}"
     assert ("hello phoneview", True) in server.text_log, f"Expected text input, got {server.text_log}"
     assert events["clip"] == "pc_clip_123_ios", f"Expected clipboard sync, got {events['clip']}"

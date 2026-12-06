@@ -1,25 +1,27 @@
 # pc-client/core/touch_sim.py
-"""High-level Touch Simulation API (Tap, Swipe, Long Press, Pinch, Rotate, Multi-touch)."""
+"""Touch Simulation API for RootHide: Tap, Swipe, Long Press, Pinch, Rotate, Multi-touch."""
 
-from typing import List, Tuple
+from typing import Any, Dict, List, Tuple
 
 from .device_client import IOSDeviceClient
 from .protocol import TouchAction
 
 
 class TouchSimulator:
-    """Programmatic touch simulator targeting one or more connected iOS devices."""
+    """High-precision touch simulator targeting one or more connected iOS devices."""
 
     def __init__(self, client: IOSDeviceClient):
         self.client = client
 
-    def tap(self, x: float, y: float, duration_ms: int = 60) -> None:
-        self.client.send_gesture({"gesture": "tap", "x": float(x), "y": float(y), "duration_ms": int(duration_ms)})
+    def tap(self, x: float, y: float, duration_ms: int = 65) -> None:
+        self.client.send_gesture({
+            "gesture": "tap",
+            "x": float(x),
+            "y": float(y),
+            "duration_ms": int(duration_ms),
+        })
 
-    def long_press(self, x: float, y: float, duration_ms: int = 800) -> None:
-        self.client.send_gesture({"gesture": "long_press", "x": float(x), "y": float(y), "duration_ms": int(duration_ms)})
-
-    def swipe(self, x1: float, y1: float, x2: float, y2: float, duration_ms: int = 280) -> None:
+    def swipe(self, x1: float, y1: float, x2: float, y2: float, duration_ms: int = 260) -> None:
         self.client.send_gesture({
             "gesture": "swipe",
             "x1": float(x1),
@@ -39,6 +41,14 @@ class TouchSimulator:
         coords = presets.get(direction.lower())
         if coords:
             self.swipe(*coords, duration_ms=duration_ms)
+
+    def long_press(self, x: float, y: float, duration_ms: int = 800) -> None:
+        self.client.send_gesture({
+            "gesture": "long_press",
+            "x": float(x),
+            "y": float(y),
+            "duration_ms": int(duration_ms),
+        })
 
     def pinch(self, cx: float = 0.5, cy: float = 0.5, zoom_in: bool = True, duration_ms: int = 320) -> None:
         self.client.send_gesture({
@@ -67,8 +77,32 @@ class TouchSimulator:
             "duration_ms": int(duration_ms),
         })
 
-    def multi_touch(self, fingers: List[Tuple[int, int, float, float]]) -> None:
-        """Send simultaneous multi-touch coordinates: [(finger_id, TouchAction, nx, ny), ...]."""
+    def multi_touch(self, fingers: List[Dict[str, Any]], duration_ms: int = 320) -> None:
+        """
+        Simulate 2..5 simultaneous fingers with exact coordinates, direction, and timing:
+        each item supports {"id": 1..5, "x1": .., "y1": .., "x2": .., "y2": .., "delay_ms": 0, "duration_ms": 320}.
+        """
+        normalized: List[Dict[str, Any]] = []
+        for idx, f in enumerate(fingers[:5], start=1):
+            x1 = float(f.get("x1", 0.5))
+            y1 = float(f.get("y1", 0.5))
+            normalized.append({
+                "id": int(f.get("id", idx)),
+                "x1": x1,
+                "y1": y1,
+                "x2": float(f.get("x2", x1)),
+                "y2": float(f.get("y2", y1)),
+                "delay_ms": int(f.get("delay_ms", 0)),
+                "duration_ms": int(f.get("duration_ms", duration_ms)),
+            })
+        self.client.send_gesture({
+            "gesture": "multi_touch",
+            "duration_ms": int(duration_ms),
+            "fingers": normalized,
+        })
+
+    def multi_touch_chord(self, fingers: List[Tuple[int, int, float, float]]) -> None:
+        """Low-level simultaneous frame packet: [(finger_id, TouchAction, nx, ny), ...]."""
         self.client.send_multi_touch(fingers)
 
     def multi_touch_down(self, points: List[Tuple[float, float]]) -> None:

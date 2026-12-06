@@ -5,7 +5,6 @@
 @interface PVTouchInjector : NSObject
 
 - (instancetype)init;
-- (void)injectTouchAction:(PVTouchAction)action normX:(float)normX normY:(float)normY fingerId:(uint8_t)fingerId;
 - (void)injectMultiTouchPayload:(NSData *)payload;
 - (void)performGesture:(NSDictionary *)gestureDict;
 - (void)performKeyAction:(NSString *)action;

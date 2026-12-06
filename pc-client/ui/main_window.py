@@ -288,15 +288,18 @@ class MainWindow(QMainWindow):
         btn_pinch_out = QPushButton("Pinch-")
         btn_rot_ccw = QPushButton("Xoay ⟲")
         btn_rot_cw = QPushButton("Xoay ⟳")
+        btn_mt_pin = QPushButton("Multi-Touch")
         btn_pinch_in.setToolTip("Zoom In 2 ngón (Ctrl + Cuộn chuột)")
         btn_pinch_out.setToolTip("Zoom Out 2 ngón (Ctrl + Cuộn chuột)")
         btn_rot_ccw.setToolTip("Xoay 2 ngón ngược chiều (Alt + Cuộn chuột)")
         btn_rot_cw.setToolTip("Xoay 2 ngón cùng chiều (Alt + Cuộn chuột)")
+        btn_mt_pin.setToolTip("Bật/Tắt điểm neo Multi-Touch (Shift + Click trái để đặt tới 4 ngón rồi kéo)")
         btn_pinch_in.clicked.connect(lambda: self.trigger_active_pinch(True))
         btn_pinch_out.clicked.connect(lambda: self.trigger_active_pinch(False))
         btn_rot_ccw.clicked.connect(lambda: self.trigger_active_rotate(False))
         btn_rot_cw.clicked.connect(lambda: self.trigger_active_rotate(True))
-        for b in (btn_pinch_in, btn_pinch_out, btn_rot_ccw, btn_rot_cw):
+        btn_mt_pin.clicked.connect(self.toggle_active_multi_touch)
+        for b in (btn_pinch_in, btn_pinch_out, btn_rot_ccw, btn_rot_cw, btn_mt_pin):
             gesture_row.addWidget(b)
         center_l.addLayout(gesture_row)
 
@@ -448,8 +451,6 @@ class MainWindow(QMainWindow):
         self.clients[key] = client
 
         sw = ScreenWidget(device_key=key, title=client.display_name)
-        sw.touch_event.connect(self.dispatch_touch_event)
-        sw.multi_touch_event.connect(self.dispatch_multi_touch_event)
         sw.gesture_cmd.connect(self.dispatch_gesture_cmd)
         sw.key_action.connect(self.dispatch_key_action)
         sw.text_typed.connect(self.dispatch_text_input)
@@ -632,17 +633,14 @@ class MainWindow(QMainWindow):
         c = self.clients.get(source_key)
         return [c] if (c and c.is_connected) else []
 
-    def dispatch_touch_event(self, source_key: str, action: int, nx: float, ny: float) -> None:
-        for c in self._target_clients(source_key):
-            c.send_touch(action, nx, ny)
-
-    def dispatch_multi_touch_event(self, source_key: str, fingers: list) -> None:
-        for c in self._target_clients(source_key):
-            c.send_multi_touch(fingers)
-
     def dispatch_gesture_cmd(self, source_key: str, gesture_dict: dict) -> None:
         for c in self._target_clients(source_key):
             c.send_gesture(gesture_dict)
+
+    def toggle_active_multi_touch(self) -> None:
+        sw = self.screen_widgets.get(self.active_device_key)
+        if sw:
+            sw.toggle_default_multi_touch_pins()
 
     def trigger_active_swipe(self, direction: str) -> None:
         sw = self.screen_widgets.get(self.active_device_key)

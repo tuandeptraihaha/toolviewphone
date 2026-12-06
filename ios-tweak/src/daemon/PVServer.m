@@ -336,18 +336,6 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
 
 - (void)processMessage:(uint8_t)msgType payload:(NSData *)payload session:(PVClientSession *)session {
     switch (msgType) {
-        case PVMsgTouchEvent: {
-            if (payload.length >= 10) {
-                const uint8_t *b = (const uint8_t *)payload.bytes;
-                PVTouchAction action = (PVTouchAction)b[0];
-                float nx = 0, ny = 0;
-                memcpy(&nx, b + 1, 4);
-                memcpy(&ny, b + 5, 4);
-                uint8_t fingerId = b[9];
-                [_injector injectTouchAction:action normX:nx normY:ny fingerId:fingerId];
-            }
-            break;
-        }
         case PVMsgMultiTouch: {
             [_injector injectMultiTouchPayload:payload];
             break;
