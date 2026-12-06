@@ -7,6 +7,7 @@
 #import <sys/socket.h>
 #import <sys/time.h>
 #import <netinet/in.h>
+#import <netinet/tcp.h>
 #import <arpa/inet.h>
 #import <unistd.h>
 
@@ -46,6 +47,8 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
 @property (nonatomic, assign) PVIOHIDEventSystemClientRef hidClient;
 @property (nonatomic, strong) dispatch_queue_t hidQueue;
 @property (nonatomic, assign) CFAbsoluteTime lastDownTime;
+@property (nonatomic, assign) int sbTouchFD;
+@property (nonatomic, strong) NSLock *sbLock;
 @end
 
 @implementation PVTouchInjector
@@ -75,6 +78,8 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
     if (self) {
         [PVTouchInjector loadHIDSymbols];
         _hidQueue = dispatch_queue_create("com.phoneview.hid", DISPATCH_QUEUE_SERIAL);
+        _sbTouchFD = -1;
+        _sbLock = [NSLock new];
         if (fn_IOHIDEventSystemClientCreate) {
             _hidClient = fn_IOHIDEventSystemClientCreate(kCFAllocatorDefault);
         }
@@ -83,10 +88,55 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
 }
 
 - (void)dealloc {
+    if (_sbTouchFD >= 0) {
+        close(_sbTouchFD);
+        _sbTouchFD = -1;
+    }
     if (_hidClient) {
         CFRelease(_hidClient);
         _hidClient = NULL;
     }
+}
+
+- (BOOL)sendTouchViaSpringBoard:(PVTouchAction)action normX:(float)normX normY:(float)normY fingerId:(uint8_t)fingerId {
+    uint8_t pkt[11];
+    pkt[0] = 0x03;
+    pkt[1] = (uint8_t)action;
+    memcpy(pkt + 2, &normX, 4);
+    memcpy(pkt + 6, &normY, 4);
+    pkt[10] = fingerId;
+
+    [_sbLock lock];
+    @try {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (_sbTouchFD < 0) {
+                int fd = socket(AF_INET, SOCK_STREAM, 0);
+                if (fd < 0) break;
+                int nodelay = 1;
+                setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+                struct timeval tv = { .tv_sec = 0, .tv_usec = 250000 };
+                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+                struct sockaddr_in addr = {0};
+                addr.sin_family = AF_INET;
+                addr.sin_port = htons(PV_SB_BRIDGE_PORT);
+                addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+                if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+                    close(fd);
+                    break;
+                }
+                _sbTouchFD = fd;
+            }
+            if (PVSendAll(_sbTouchFD, pkt, sizeof(pkt))) {
+                return YES;
+            }
+            close(_sbTouchFD);
+            _sbTouchFD = -1;
+        }
+    } @finally {
+        [_sbLock unlock];
+    }
+    return NO;
 }
 
 - (void)dispatchEvent:(PVIOHIDEventRef)eventRef action:(PVTouchAction)action isTouchEvent:(BOOL)isTouchEvent {
@@ -116,6 +166,12 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
 }
 
 - (void)injectTouchAction:(PVTouchAction)action normX:(float)normX normY:(float)normY fingerId:(uint8_t)fingerId {
+    // Primary path: dispatch from inside SpringBoard (works reliably on Dopamine RootHide)
+    if ([self sendTouchViaSpringBoard:action normX:normX normY:normY fingerId:fingerId]) {
+        return;
+    }
+
+    // Fallback: direct daemon HID dispatch
     if (!_hidClient || !fn_IOHIDEventCreateDigitizerEvent || !fn_IOHIDEventCreateDigitizerFingerEvent) {
         return;
     }

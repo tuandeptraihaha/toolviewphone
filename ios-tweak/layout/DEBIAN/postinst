@@ -5,10 +5,12 @@ if [ -d "/var/jb" ] && [ -f "/var/jb/Library/LaunchDaemons/com.phoneview.daemon.
     PLIST="/var/jb/Library/LaunchDaemons/com.phoneview.daemon.plist"
     APP_PATH="/var/jb/Applications/PhoneView.app"
     UICACHE="/var/jb/usr/bin/uicache"
+    SBRELOAD="/var/jb/usr/bin/sbreload"
 else
     PLIST="/Library/LaunchDaemons/com.phoneview.daemon.plist"
     APP_PATH="/Applications/PhoneView.app"
     UICACHE="/usr/bin/uicache"
+    SBRELOAD="/usr/bin/sbreload"
 fi
 
 chown root:wheel "$PLIST" 2>/dev/null || true
@@ -24,5 +26,15 @@ launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load -w "$PLIST" 2>
 if [ -x "$UICACHE" ] && [ -d "$APP_PATH" ]; then
     "$UICACHE" -p "$APP_PATH" 2>/dev/null || true
 fi
+
+# Reload SpringBoard after dpkg finishes so PhoneViewSB.dylib updates take effect
+(
+    sleep 1
+    if [ -x "$SBRELOAD" ]; then
+        "$SBRELOAD" >/dev/null 2>&1 || true
+    else
+        killall -9 SpringBoard >/dev/null 2>&1 || true
+    fi
+) &
 
 exit 0
