@@ -226,7 +226,7 @@ class ScreenWidget(QWidget):
                 self._ripple_timer.start(25)
                 self.touch_event.emit(self.device_key, int(TouchAction.DOWN), self._press_norm[0], self._press_norm[1])
         else:
-            if not self._drag_moved and dist_sq < 36.0:
+            if not self._drag_moved and dist_sq < 4.0:
                 return
             self._drag_moved = True
 

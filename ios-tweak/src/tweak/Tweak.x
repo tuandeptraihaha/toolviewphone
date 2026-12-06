@@ -5,6 +5,7 @@
 #import "../common/PVProtocol.h"
 #include <dlfcn.h>
 #include <math.h>
+#include <stdio.h>
 #include <mach/mach_time.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -35,6 +36,9 @@ typedef void (*SB_IOHIDEventSetFloatValue)(SBIOHIDEventRef event, uint32_t field
 typedef void (*SB_IOHIDEventSetSenderID)(SBIOHIDEventRef event, uint64_t senderID);
 typedef uint64_t (*SB_IOHIDEventGetSenderID)(SBIOHIDEventRef event);
 typedef uint32_t (*SB_IOHIDEventGetType)(SBIOHIDEventRef event);
+typedef CFIndex (*SB_IOHIDEventGetIntegerValue)(SBIOHIDEventRef event, uint32_t field);
+typedef double (*SB_IOHIDEventGetFloatValue)(SBIOHIDEventRef event, uint32_t field);
+typedef CFArrayRef (*SB_IOHIDEventGetChildren)(SBIOHIDEventRef event);
 typedef void (*SB_IOHIDEventSystemClientDispatchEvent)(SBIOHIDClientRef client, SBIOHIDEventRef event);
 typedef void (*SB_IOHIDEventSystemClientScheduleWithRunLoop)(SBIOHIDClientRef client, CFRunLoopRef runloop, CFStringRef mode);
 typedef void (*SB_IOHIDEventSystemClientRegisterEventCallback)(SBIOHIDClientRef client, void *callback, void *target, void *refcon);
@@ -54,6 +58,9 @@ static SB_IOHIDEventSetFloatValue fn_sb_IOHIDEventSetFloatValue = NULL;
 static SB_IOHIDEventSetSenderID fn_sb_IOHIDEventSetSenderID = NULL;
 static SB_IOHIDEventGetSenderID fn_sb_IOHIDEventGetSenderID = NULL;
 static SB_IOHIDEventGetType fn_sb_IOHIDEventGetType = NULL;
+static SB_IOHIDEventGetIntegerValue fn_sb_IOHIDEventGetIntegerValue = NULL;
+static SB_IOHIDEventGetFloatValue fn_sb_IOHIDEventGetFloatValue = NULL;
+static SB_IOHIDEventGetChildren fn_sb_IOHIDEventGetChildren = NULL;
 static SB_IOHIDEventSystemClientDispatchEvent fn_sb_IOHIDEventSystemClientDispatchEvent = NULL;
 static SB_IOHIDEventSystemClientScheduleWithRunLoop fn_sb_IOHIDEventSystemClientScheduleWithRunLoop = NULL;
 static SB_IOHIDEventSystemClientRegisterEventCallback fn_sb_IOHIDEventSystemClientRegisterEventCallback = NULL;
@@ -65,6 +72,8 @@ static dispatch_queue_t gSBHidQueue = nil;
 static volatile uint64_t gSBSenderID = 0;
 static volatile uint64_t gSBTouchCount = 0;
 static CFAbsoluteTime gSBLastDownTime = 0;
+static char gHWDownDesc[96] = "none";
+static char gHWUpDesc[96] = "none";
 
 #define PV_MAX_FINGERS 6
 typedef struct {
@@ -82,6 +91,36 @@ static void pv_sb_hidMonitorCallback(void *target, void *refcon, SBIOHIDServiceR
         uint64_t sid = fn_sb_IOHIDEventGetSenderID(event);
         if (sid != 0) {
             gSBSenderID = sid;
+        }
+        if (fn_sb_IOHIDEventGetIntegerValue && fn_sb_IOHIDEventGetChildren) {
+            long pm = (long)fn_sb_IOHIDEventGetIntegerValue(event, 0xB0007);
+            long pr = (long)fn_sb_IOHIDEventGetIntegerValue(event, 0xB0008);
+            long pt = (long)fn_sb_IOHIDEventGetIntegerValue(event, 0xB0009);
+            long pi = (long)fn_sb_IOHIDEventGetIntegerValue(event, 0xB0005);
+            long pid = (long)fn_sb_IOHIDEventGetIntegerValue(event, 0xB0006);
+            CFArrayRef children = fn_sb_IOHIDEventGetChildren(event);
+            long cm = -1, cr = -1, ct = -1, ci = -1, cid = -1;
+            double rad = -1.0;
+            if (children && CFArrayGetCount(children) > 0) {
+                SBIOHIDEventRef ch = CFArrayGetValueAtIndex(children, 0);
+                if (ch) {
+                    cm = (long)fn_sb_IOHIDEventGetIntegerValue(ch, 0xB0007);
+                    cr = (long)fn_sb_IOHIDEventGetIntegerValue(ch, 0xB0008);
+                    ct = (long)fn_sb_IOHIDEventGetIntegerValue(ch, 0xB0009);
+                    ci = (long)fn_sb_IOHIDEventGetIntegerValue(ch, 0xB0005);
+                    cid = (long)fn_sb_IOHIDEventGetIntegerValue(ch, 0xB0006);
+                    if (fn_sb_IOHIDEventGetFloatValue) {
+                        rad = fn_sb_IOHIDEventGetFloatValue(ch, 0xB0014);
+                    }
+                }
+            }
+            if (pt == 1 && (pm != 0x4 && pm != 0x44)) {
+                snprintf(gHWDownDesc, sizeof(gHWDownDesc), "p=%lx/%ld/%ld/%ld/%ld c=%lx/%ld/%ld/%ld/%ld r=%.1f",
+                         pm, pr, pt, pi, pid, cm, cr, ct, ci, cid, rad);
+            } else if (pt == 0) {
+                snprintf(gHWUpDesc, sizeof(gHWUpDesc), "p=%lx/%ld/%ld/%ld/%ld c=%lx/%ld/%ld/%ld/%ld r=%.1f",
+                         pm, pr, pt, pi, pid, cm, cr, ct, ci, cid, rad);
+            }
         }
     }
 }
@@ -133,6 +172,9 @@ static void pv_sb_initHID(void) {
             fn_sb_IOHIDEventSetSenderID = (SB_IOHIDEventSetSenderID)dlsym(iokit, "IOHIDEventSetSenderID");
             fn_sb_IOHIDEventGetSenderID = (SB_IOHIDEventGetSenderID)dlsym(iokit, "IOHIDEventGetSenderID");
             fn_sb_IOHIDEventGetType = (SB_IOHIDEventGetType)dlsym(iokit, "IOHIDEventGetType");
+            fn_sb_IOHIDEventGetIntegerValue = (SB_IOHIDEventGetIntegerValue)dlsym(iokit, "IOHIDEventGetIntegerValue");
+            fn_sb_IOHIDEventGetFloatValue = (SB_IOHIDEventGetFloatValue)dlsym(iokit, "IOHIDEventGetFloatValue");
+            fn_sb_IOHIDEventGetChildren = (SB_IOHIDEventGetChildren)dlsym(iokit, "IOHIDEventGetChildren");
             fn_sb_IOHIDEventSystemClientDispatchEvent = (SB_IOHIDEventSystemClientDispatchEvent)dlsym(iokit, "IOHIDEventSystemClientDispatchEvent");
             fn_sb_IOHIDEventSystemClientScheduleWithRunLoop = (SB_IOHIDEventSystemClientScheduleWithRunLoop)dlsym(iokit, "IOHIDEventSystemClientScheduleWithRunLoop");
             fn_sb_IOHIDEventSystemClientRegisterEventCallback = (SB_IOHIDEventSystemClientRegisterEventCallback)dlsym(iokit, "IOHIDEventSystemClientRegisterEventCallback");
@@ -170,17 +212,23 @@ typedef struct {
 
 static void pv_sb_appendFingerChild(SBIOHIDEventRef parent, uint64_t ts, uint32_t fingerIdx, uint8_t act, double x, double y) {
     Boolean isTouch = (act == PVTouchDown || act == PVTouchMove);
-    // Exact Touch.xm child event masks: DOWN=3 (Range|Touch), MOVE=4 (Position), UP=2 (Touch)
-    uint32_t childMask = (act == PVTouchDown) ? 3 : ((act == PVTouchMove) ? 4 : 2);
+    // Exact TrollVNC STHIDEventGenerator masks:
+    // Down/Up: Touch | Identity (0x22), Move: Position | Attribute (0x44)
+    uint32_t childMask = (act == PVTouchMove) ? 0x44 : 0x22;
+    uint32_t hidIdx = fingerIdx + 1; // 2..6 (matching TrollVNC finger index >= 2)
     SBIOHIDEventRef child = fn_sb_IOHIDEventCreateDigitizerFingerEvent(
-        kCFAllocatorDefault, ts, fingerIdx, 3, childMask,
+        kCFAllocatorDefault, ts, hidIdx, hidIdx, childMask,
         fmax(0.0, fmin(1.0, x)), fmax(0.0, fmin(1.0, y)),
-        0.0, 0.0, 0.0, isTouch, isTouch, 0
+        0.0, 0.0, 90.0, isTouch, isTouch, 0
     );
     if (child) {
+        if (fn_sb_IOHIDEventSetIntegerValue) {
+            fn_sb_IOHIDEventSetIntegerValue(child, 0xB0019 /* DigitizerIsDisplayIntegrated */, 1);
+        }
         if (fn_sb_IOHIDEventSetFloatValue) {
-            fn_sb_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, 0.04);
-            fn_sb_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, 0.04);
+            double radius = isTouch ? 5.0 : 0.0;
+            fn_sb_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, radius);
+            fn_sb_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, radius);
         }
         if (fn_sb_IOHIDEventAppendEvent) {
             fn_sb_IOHIDEventAppendEvent(parent, child, 0);
@@ -193,9 +241,38 @@ static void pv_sb_dispatchMultiDigitizer(const PVFingerEntry *entries, uint8_t c
     if (!entries || count == 0) return;
     uint64_t ts = mach_absolute_time();
 
+    BOOL hasTransition = NO;
+    Boolean postAnyTouching = false;
+    BOOL included[PV_MAX_FINGERS];
+    memset(included, 0, sizeof(included));
+    PVActiveFingerState nextState[PV_MAX_FINGERS];
+    memcpy(nextState, gActiveFingers, sizeof(nextState));
+
+    for (uint8_t i = 0; i < count; i++) {
+        uint8_t rawFid = entries[i].fingerId;
+        uint32_t idx = (rawFid == 0) ? (uint32_t)(i + 1) : (uint32_t)rawFid;
+        if (idx >= PV_MAX_FINGERS) idx = PV_MAX_FINGERS - 1;
+        uint8_t act = entries[i].action;
+        if (act != PVTouchMove) {
+            hasTransition = YES;
+        }
+        nextState[idx].active = (act == PVTouchDown || act == PVTouchMove);
+        nextState[idx].lastAction = act;
+        nextState[idx].x = (float)fmax(0.0, fmin(1.0, (double)entries[i].x));
+        nextState[idx].y = (float)fmax(0.0, fmin(1.0, (double)entries[i].y));
+        included[idx] = YES;
+    }
+    for (uint32_t idx = 1; idx < PV_MAX_FINGERS; idx++) {
+        if (nextState[idx].active) {
+            postAnyTouching = true;
+            break;
+        }
+    }
+
+    uint32_t parentMask = hasTransition ? 0x22 : 0x44;
     SBIOHIDEventRef parent = fn_sb_IOHIDEventCreateDigitizerEvent(
-        kCFAllocatorDefault, ts, 3 /* Hand */, 99, 1, 0, 0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0
+        kCFAllocatorDefault, ts, 3 /* Hand */, 0, 0, parentMask, 0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0 /* isRange */, postAnyTouching, 0
     );
     if (!parent) return;
 
@@ -204,41 +281,22 @@ static void pv_sb_dispatchMultiDigitizer(const PVFingerEntry *entries, uint8_t c
         fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0019 /* DigitizerIsDisplayIntegrated */, 1);
     }
 
-    BOOL included[PV_MAX_FINGERS];
-    memset(included, 0, sizeof(included));
-
     for (uint8_t i = 0; i < count; i++) {
         uint8_t rawFid = entries[i].fingerId;
         uint32_t idx = (rawFid == 0) ? (uint32_t)(i + 1) : (uint32_t)rawFid;
         if (idx >= PV_MAX_FINGERS) idx = PV_MAX_FINGERS - 1;
         uint8_t act = entries[i].action;
-        double fx = fmax(0.0, fmin(1.0, (double)entries[i].x));
-        double fy = fmax(0.0, fmin(1.0, (double)entries[i].y));
-
-        pv_sb_appendFingerChild(parent, ts, idx, act, fx, fy);
-        gActiveFingers[idx].active = (act == PVTouchDown || act == PVTouchMove);
-        gActiveFingers[idx].lastAction = act;
-        gActiveFingers[idx].x = (float)fx;
-        gActiveFingers[idx].y = (float)fy;
-        included[idx] = YES;
+        pv_sb_appendFingerChild(parent, ts, idx, act, nextState[idx].x, nextState[idx].y);
     }
 
-    // Include any other held fingers so simultaneous multi-touch chords stay alive
-    Boolean anyTouching = false;
+    // Keep other held fingers alive in the same multi-touch chord
     for (uint32_t idx = 1; idx < PV_MAX_FINGERS; idx++) {
-        if (gActiveFingers[idx].active) {
-            anyTouching = true;
-            if (!included[idx]) {
-                pv_sb_appendFingerChild(parent, ts, idx, PVTouchMove, gActiveFingers[idx].x, gActiveFingers[idx].y);
-            }
+        if (nextState[idx].active && !included[idx]) {
+            pv_sb_appendFingerChild(parent, ts, idx, PVTouchMove, nextState[idx].x, nextState[idx].y);
         }
     }
 
-    if (fn_sb_IOHIDEventSetIntegerValue) {
-        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0007 /* DigitizerEventMask */, 0x23);
-        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0008 /* DigitizerRange */, anyTouching ? 1 : 0);
-        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0009 /* DigitizerTouch */, anyTouching ? 1 : 0);
-    }
+    memcpy(gActiveFingers, nextState, sizeof(gActiveFingers));
 
     uint64_t sid = gSBSenderID;
     if (sid != 0 && fn_sb_IOHIDEventSetSenderID) {
@@ -532,9 +590,10 @@ static void pv_handleBridgeClient(int cfd) {
             pv_sb_injectTouch(action, nx, ny, fingerId);
         } else if (op == 0x04) {
             pv_sb_initHID();
-            NSString *diag = [NSString stringWithFormat:@"sb=1.0.14 hid=%d sid=0x%llx bks=%d cnt=%llu",
+            NSString *diag = [NSString stringWithFormat:@"sb=1.0.15 hid=%d sid=0x%llx bks=%d cnt=%llu hwD=[%s] hwU=[%s]",
                               gSBHidClient ? 1 : 0, (unsigned long long)gSBSenderID,
-                              fn_sb_BKSHIDEventSetDigitizerInfo ? 1 : 0, (unsigned long long)gSBTouchCount];
+                              fn_sb_BKSHIDEventSetDigitizerInfo ? 1 : 0, (unsigned long long)gSBTouchCount,
+                              gHWDownDesc, gHWUpDesc];
             NSData *d = [diag dataUsingEncoding:NSUTF8StringEncoding];
             uint32_t netLen = htonl((uint32_t)d.length);
             PVSendAll(cfd, &netLen, 4);

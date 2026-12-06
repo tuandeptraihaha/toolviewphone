@@ -1,6 +1,6 @@
 Package: com.phoneview.ios
 Name: PhoneView Remote & Video Push
-Version: 1.0.14
+Version: 1.0.15
 Architecture: iphoneos-arm64
 Description: View and control iOS screen from PC over USB/Wi-Fi with batch video upload to Camera Roll.
 Maintainer: PhoneView <dev@phoneview.local>
