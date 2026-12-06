@@ -1,0 +1,206 @@
+# pc-client/ui/screen_widget.py
+"""Interactive iOS screen canvas with aspect-ratio mapping and mouse/touch injection."""
+
+from typing import Optional, Tuple
+
+from PyQt6.QtCore import QPointF, QRect, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPen, QPixmap, QWheelEvent
+from PyQt6.QtWidgets import QMenu, QWidget
+
+from core.protocol import TouchAction
+
+
+class ScreenWidget(QWidget):
+    touch_event = pyqtSignal(str, int, float, float)  # device_key, action, nx, ny
+    key_action = pyqtSignal(str, str)                 # device_key, action_name
+    text_typed = pyqtSignal(str, str, bool)           # device_key, text, submit
+    selected = pyqtSignal(str)                        # device_key
+
+    def __init__(self, device_key: str = "", title: str = "No Device", parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.device_key = device_key
+        self.title = title
+        self._pixmap: Optional[QPixmap] = None
+        self._frame_rect = QRect()
+        self._dragging = False
+        self._ripple_pos: Optional[QPointF] = None
+        self._ripple_alpha = 0
+        self._fps_text = ""
+        self._ping_text = ""
+        self._is_active_selection = False
+
+        self.setMinimumSize(220, 420)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setMouseTracking(True)
+
+        self._ripple_timer = QTimer(self)
+        self._ripple_timer.timeout.connect(self._tick_ripple)
+
+    def set_selected_border(self, active: bool) -> None:
+        self._is_active_selection = active
+        self.update()
+
+    def set_stats(self, fps: float, ping_ms: Optional[float] = None) -> None:
+        self._fps_text = f"{fps:.1f} FPS"
+        if ping_ms is not None:
+            self._ping_text = f"{ping_ms:.0f} ms"
+        self.update()
+
+    def update_frame(self, jpeg_bytes: bytes) -> None:
+        img = QImage.fromData(jpeg_bytes, "JPG")
+        if not img.isNull():
+            self._pixmap = QPixmap.fromImage(img)
+            self.update()
+
+    def clear_frame(self) -> None:
+        self._pixmap = None
+        self.update()
+
+    def current_pixmap(self) -> Optional[QPixmap]:
+        return self._pixmap
+
+    def _tick_ripple(self) -> None:
+        self._ripple_alpha = max(0, self._ripple_alpha - 28)
+        if self._ripple_alpha <= 0:
+            self._ripple_timer.stop()
+            self._ripple_pos = None
+        self.update()
+
+    def _compute_target_rect(self) -> QRect:
+        if not self._pixmap or self._pixmap.isNull():
+            return QRect()
+        pad = 8
+        avail_w = max(1, self.width() - pad * 2)
+        avail_h = max(1, self.height() - pad * 2 - 22)
+        scaled = self._pixmap.size().scaled(avail_w, avail_h, Qt.AspectRatioMode.KeepAspectRatio)
+        x = (self.width() - scaled.width()) // 2
+        y = 24 + (avail_h - scaled.height()) // 2
+        return QRect(x, y, scaled.width(), scaled.height())
+
+    def _map_to_normalized(self, pos: QPointF) -> Optional[Tuple[float, float]]:
+        if self._frame_rect.isEmpty():
+            return None
+        nx = (pos.x() - self._frame_rect.left()) / max(1, self._frame_rect.width())
+        ny = (pos.y() - self._frame_rect.top()) / max(1, self._frame_rect.height())
+        if nx < -0.02 or nx > 1.02 or ny < -0.02 or ny > 1.02:
+            return None
+        return max(0.0, min(1.0, nx)), max(0.0, min(1.0, ny))
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+        bg = QColor("#11151d")
+        painter.fillRect(self.rect(), bg)
+
+        border_color = QColor("#3b82f6") if self._is_active_selection else QColor("#242b38")
+        painter.setPen(QPen(border_color, 2 if self._is_active_selection else 1))
+        painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 10, 10)
+
+        # Header bar
+        painter.setPen(QColor("#e5e7eb"))
+        painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        stats = "  |  ".join(x for x in (self._fps_text, self._ping_text) if x)
+        header = f"{self.title}" + (f"   ({stats})" if stats else "")
+        painter.drawText(12, 18, header)
+
+        if self._pixmap and not self._pixmap.isNull():
+            self._frame_rect = self._compute_target_rect()
+            painter.drawPixmap(self._frame_rect, self._pixmap)
+            painter.setPen(QPen(QColor("#334155"), 1))
+            painter.drawRect(self._frame_rect)
+        else:
+            self._frame_rect = QRect()
+            painter.setPen(QColor("#64748b"))
+            painter.setFont(QFont("Segoe UI", 10))
+            painter.drawText(
+                self.rect(),
+                Qt.AlignmentFlag.AlignCenter,
+                "Chưa có hình ảnh\nKết nối iPhone qua USB hoặc Wi-Fi",
+            )
+
+        if self._ripple_pos and self._ripple_alpha > 0:
+            c = QColor(59, 130, 246, self._ripple_alpha)
+            painter.setBrush(c)
+            painter.setPen(QPen(QColor(147, 197, 253, self._ripple_alpha), 2))
+            painter.drawEllipse(self._ripple_pos, 14, 14)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        self.selected.emit(self.device_key)
+        if event.button() == Qt.MouseButton.RightButton:
+            self._show_context_menu(event.globalPosition().toPoint())
+            return
+
+        if event.button() == Qt.MouseButton.LeftButton and self.device_key:
+            coords = self._map_to_normalized(event.position())
+            if coords:
+                self._dragging = True
+                self._ripple_pos = event.position()
+                self._ripple_alpha = 180
+                self._ripple_timer.start(25)
+                self.touch_event.emit(self.device_key, int(TouchAction.DOWN), coords[0], coords[1])
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging and self.device_key:
+            coords = self._map_to_normalized(event.position())
+            if coords:
+                self._ripple_pos = event.position()
+                self._ripple_alpha = 140
+                self.touch_event.emit(self.device_key, int(TouchAction.MOVE), coords[0], coords[1])
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging and self.device_key:
+            self._dragging = False
+            coords = self._map_to_normalized(event.position())
+            nx, ny = coords if coords else (0.5, 0.5)
+            self.touch_event.emit(self.device_key, int(TouchAction.UP), nx, ny)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        if not self.device_key or self._frame_rect.isEmpty():
+            return
+        coords = self._map_to_normalized(event.position())
+        if not coords:
+            return
+        nx, ny = coords
+        delta = event.angleDelta().y()
+        if delta == 0:
+            return
+        step = 0.14 if delta > 0 else -0.14
+        ny2 = max(0.05, min(0.95, ny + step))
+        self.touch_event.emit(self.device_key, int(TouchAction.DOWN), nx, ny)
+        self.touch_event.emit(self.device_key, int(TouchAction.MOVE), nx, (ny + ny2) / 2.0)
+        self.touch_event.emit(self.device_key, int(TouchAction.MOVE), nx, ny2)
+        self.touch_event.emit(self.device_key, int(TouchAction.UP), nx, ny2)
+
+    def keyPressEvent(self, event) -> None:
+        if not self.device_key:
+            return
+        if event.key() == Qt.Key.Key_Home or event.key() == Qt.Key.Key_Escape:
+            self.key_action.emit(self.device_key, "home")
+            return
+        txt = event.text()
+        if txt and txt.isprintable():
+            self.text_typed.emit(self.device_key, txt, False)
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.text_typed.emit(self.device_key, "", True)
+
+    def _show_context_menu(self, global_pos) -> None:
+        if not self.device_key:
+            return
+        menu = QMenu(self)
+        act_home = menu.addAction("Home")
+        act_sw = menu.addAction("App Switcher")
+        act_cc = menu.addAction("Control Center")
+        act_lock = menu.addAction("Lock Screen")
+        act_ss = menu.addAction("iOS Screenshot")
+        chosen = menu.exec(global_pos)
+        mapping = {
+            act_home: "home",
+            act_sw: "switcher",
+            act_cc: "control_center",
+            act_lock: "lock",
+            act_ss: "screenshot",
+        }
+        if chosen in mapping:
+            self.key_action.emit(self.device_key, mapping[chosen])

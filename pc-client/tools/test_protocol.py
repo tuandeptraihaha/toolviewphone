@@ -1,0 +1,123 @@
+# pc-client/tools/test_protocol.py
+"""End-to-end verification of protocol, touch injection, key actions, and batch multi-video upload."""
+
+import os
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from PyQt6.QtCore import QCoreApplication
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from core.device_client import IOSDeviceClient, VideoUploadJob
+from core.protocol import TouchAction
+from tools.mock_ios_device import MockIOSServer
+
+
+def run_tests() -> None:
+    app = QCoreApplication([])
+
+    port = 27999
+    server = MockIOSServer(host="127.0.0.1", port=port)
+    server.start()
+
+    client = IOSDeviceClient(
+        device_key="test:1",
+        display_name="TestDevice",
+        mode="wifi",
+        host="127.0.0.1",
+        port=port,
+    )
+
+    events = {"connected": False, "frames": 0, "done": []}
+    done_ev = threading.Event()
+
+    def on_connected(_k, info):
+        events["connected"] = info.get("name") == "Mock iPhone"
+
+    def on_frame(_k, jpeg, w, h, _ori):
+        if len(jpeg) > 100 and w == 390 and h == 844:
+            events["frames"] += 1
+
+    def on_video_finished(_k, job_id, success, msg):
+        events["done"].append((job_id, success, msg))
+        if len(events["done"]) == 3:
+            done_ev.set()
+
+    client.connected.connect(on_connected)
+    client.frame_received.connect(on_frame)
+    client.video_finished.connect(on_video_finished)
+    client.start()
+
+    # Create 3 sample .mp4 payload files for batch video push test
+    tmp_files = []
+    for i in range(3):
+        fd, p = tempfile.mkstemp(prefix=f"test_vid_{i}_", suffix=".mp4")
+        os.close(fd)
+        with open(p, "wb") as f:
+            f.write(os.urandom(320 * 1024 + i * 1024))
+        tmp_files.append(p)
+
+    # Pump Qt event loop briefly while connecting & streaming
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 1.2:
+        app.processEvents()
+        time.sleep(0.02)
+
+    assert events["connected"], "Client did not receive HELLO_INFO"
+    assert events["frames"] >= 2, f"Expected >=2 video frames, got {events['frames']}"
+
+    # Send touch, key, text
+    client.send_touch(TouchAction.DOWN, 0.25, 0.75)
+    client.send_touch(TouchAction.MOVE, 0.50, 0.50)
+    client.send_touch(TouchAction.UP, 0.50, 0.50)
+    client.send_key_action("home")
+    client.send_text("hello phoneview", submit=True)
+
+    # Enqueue 3 videos (batch multi-video push)
+    for idx, p in enumerate(tmp_files, start=1):
+        client.enqueue_video(
+            VideoUploadJob(
+                job_id=f"job_{idx}",
+                filepath=p,
+                save_to_photos=True,
+                batch_index=idx,
+                batch_total=3,
+            )
+        )
+
+    deadline = time.monotonic() + 8.0
+    while not done_ev.is_set() and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+
+    client.stop()
+    server.stop()
+
+    for p in tmp_files:
+        if os.path.exists(p):
+            os.remove(p)
+
+    assert done_ev.is_set(), "Timed out waiting for 3 batch videos"
+    assert all(ok for _, ok, _ in events["done"]), f"Video upload failed: {events['done']}"
+    assert len(server.received_videos) == 3, f"Expected 3 received videos, got {len(server.received_videos)}"
+    assert len(server.touch_log) == 3, f"Expected 3 touch events, got {server.touch_log}"
+    assert "home" in server.key_log, f"Expected 'home' key action, got {server.key_log}"
+    assert ("hello phoneview", True) in server.text_log, f"Expected text input, got {server.text_log}"
+
+    print("ALL TESTS PASSED:")
+    print(f"  - HELLO_INFO received: {events['connected']}")
+    print(f"  - Frames streamed: {events['frames']}")
+    print(f"  - Touch events: {len(server.touch_log)}")
+    print(f"  - Key actions: {server.key_log}")
+    print(f"  - Text inputs: {server.text_log}")
+    print(f"  - Batch videos uploaded & verified (SHA-256 + size): {len(server.received_videos)}/3")
+
+
+if __name__ == "__main__":
+    run_tests()

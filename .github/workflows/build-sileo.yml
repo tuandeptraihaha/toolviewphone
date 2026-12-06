@@ -1,0 +1,75 @@
+name: Build iOS Sileo Deb & Publish Repo
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev bzip2 gzip ldid fakeroot curl unzip clang
+
+      - name: Setup Theos & iOS SDK
+        run: |
+          git clone --recursive https://github.com/theos/theos.git /opt/theos
+          mkdir -p /opt/theos/sdks
+          curl -L https://github.com/xybp888/iOS-SDKs/releases/download/iOS-SDKs/iPhoneOS16.5.sdk.tar.xz -o /tmp/sdk.tar.xz
+          tar -xf /tmp/sdk.tar.xz -C /opt/theos/sdks
+
+      - name: Build Rootless & Rootful .deb packages
+        working-directory: ios-tweak
+        env:
+          THEOS: /opt/theos
+        run: |
+          mkdir -p dist-debs
+          # Rootless (Dopamine / palera1n rootless - iphoneos-arm64)
+          make clean || true
+          make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
+          cp packages/*.deb dist-debs/
+
+          # Rootful (checkra1n / unc0ver / palera1n rootful - iphoneos-arm)
+          make clean || true
+          sed 's/Architecture: iphoneos-arm64/Architecture: iphoneos-arm/' control > control.tmp && mv control.tmp control
+          make package THEOS_PACKAGE_SCHEME= FINALPACKAGE=1
+          cp packages/*.deb dist-debs/
+
+      - name: Build Sileo APT Repo
+        working-directory: ios-tweak
+        run: |
+          chmod +x repo/build_repo.sh
+          ./repo/build_repo.sh ./public ./dist-debs
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phoneview-sileo-debs
+          path: ios-tweak/dist-debs/*.deb
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ios-tweak/public
+
+  deploy-pages:
+    needs: build-deb
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Sileo Repo to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

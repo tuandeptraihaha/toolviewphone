@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+screenshots/
+.DS_Store
+ios-tweak/.theos/
+ios-tweak/packages/
+ios-tweak/dist-debs/
+ios-tweak/public/

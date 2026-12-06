@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+
+if [ -d "/var/jb" ] && [ -f "/var/jb/Library/LaunchDaemons/com.phoneview.daemon.plist" ]; then
+    PLIST="/var/jb/Library/LaunchDaemons/com.phoneview.daemon.plist"
+    APP_PATH="/var/jb/Applications/PhoneView.app"
+    UICACHE="/var/jb/usr/bin/uicache"
+else
+    PLIST="/Library/LaunchDaemons/com.phoneview.daemon.plist"
+    APP_PATH="/Applications/PhoneView.app"
+    UICACHE="/usr/bin/uicache"
+fi
+
+launchctl unload "$PLIST" 2>/dev/null || launchctl bootout system "$PLIST" 2>/dev/null || true
+
+if [ "$1" = "remove" ] && [ -x "$UICACHE" ] && [ -d "$APP_PATH" ]; then
+    "$UICACHE" -u "$APP_PATH" 2>/dev/null || true
+fi
+
+exit 0
