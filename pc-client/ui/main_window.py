@@ -430,7 +430,7 @@ class MainWindow(QMainWindow):
 
         client.connected.connect(self._on_client_connected)
         client.disconnected.connect(self._on_client_disconnected)
-        client.frame_received.connect(self._on_frame_received)
+        client.image_ready.connect(self._on_image_ready)
         client.fps_updated.connect(self._on_fps_updated)
         client.latency_updated.connect(self._on_latency_updated)
         client.video_progress.connect(self._on_video_progress)
@@ -514,6 +514,14 @@ class MainWindow(QMainWindow):
         self._rebuild_connected_list()
         self._relayout_viewports()
         self.statusBar().showMessage(f"Đã ngắt {key}: {reason}")
+
+    def _on_image_ready(self, key: str) -> None:
+        client = self.clients.get(key)
+        sw = self.screen_widgets.get(key)
+        if client and sw:
+            img = client.take_latest_image()
+            if img is not None:
+                sw.update_image(img)
 
     def _on_frame_received(self, key: str, jpeg_bytes: bytes, _w: int, _h: int, _ori: int) -> None:
         sw = self.screen_widgets.get(key)

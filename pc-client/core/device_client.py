@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtGui import QImage
 
 from .protocol import (
     DEFAULT_PORT,
@@ -100,6 +101,7 @@ class IOSDeviceClient(QObject):
     connected = pyqtSignal(str, dict)
     disconnected = pyqtSignal(str, str)
     frame_received = pyqtSignal(str, bytes, int, int, int)
+    image_ready = pyqtSignal(str)
     fps_updated = pyqtSignal(str, float)
     latency_updated = pyqtSignal(str, float)
     video_progress = pyqtSignal(str, str, int, str)  # device_key, job_id, pct, status_text
@@ -133,6 +135,9 @@ class IOSDeviceClient(QObject):
         self._pending_acks: Dict[str, threading.Event] = {}
         self._ack_results: Dict[str, Dict[str, Any]] = {}
         self._ack_lock = threading.Lock()
+        self._img_lock = threading.Lock()
+        self._latest_image: Optional[QImage] = None
+        self._image_pending = False
 
         self._rx_thread: Optional[threading.Thread] = None
         self._upload_thread: Optional[threading.Thread] = None
@@ -141,6 +146,13 @@ class IOSDeviceClient(QObject):
     @property
     def is_connected(self) -> bool:
         return self._running and self._sock is not None
+
+    def take_latest_image(self) -> Optional[QImage]:
+        with self._img_lock:
+            img = self._latest_image
+            self._latest_image = None
+            self._image_pending = False
+            return img
 
     def start(self) -> None:
         if self._running:
@@ -243,7 +255,18 @@ class IOSDeviceClient(QObject):
                 elif msg_type == MsgType.VIDEO_FRAME:
                     try:
                         ori, w, h, jpeg_bytes = decode_video_frame(payload)
-                        self.frame_received.emit(self.device_key, jpeg_bytes, w, h, ori)
+                        img = QImage.fromData(jpeg_bytes, "JPG")
+                        if not img.isNull():
+                            should_emit = False
+                            with self._img_lock:
+                                self._latest_image = img
+                                if not self._image_pending:
+                                    self._image_pending = True
+                                    should_emit = True
+                            if should_emit:
+                                self.image_ready.emit(self.device_key)
+                        if self.receivers(self.frame_received) > 0:
+                            self.frame_received.emit(self.device_key, jpeg_bytes, w, h, ori)
                         fps_count += 1
                         now = time.monotonic()
                         if now - fps_t0 >= 1.0:

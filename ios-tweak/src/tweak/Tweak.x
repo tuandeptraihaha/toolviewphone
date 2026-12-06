@@ -162,12 +162,13 @@ static void pv_sb_injectTouch(PVTouchAction action, float normX, float normY, ui
     uint64_t ts = mach_absolute_time();
 
     Boolean isTouch = (action == PVTouchDown || action == PVTouchMove);
-    uint32_t childMask = (action == PVTouchDown) ? 3 : ((action == PVTouchMove) ? 4 : 2);
-    uint32_t parentMask = (action == PVTouchMove) ? 0x04 : 0x23;
+    // Exact TrollVNC STHIDEventGenerator masks:
+    // Down/Up: Touch | Identity (0x22), Move: Position | Attribute (0x44)
+    uint32_t eventMask = (action == PVTouchMove) ? 0x44 : 0x22;
 
     SBIOHIDEventRef parent = fn_sb_IOHIDEventCreateDigitizerEvent(
-        kCFAllocatorDefault, ts, 3 /* Hand */, 99, 1, 0, 0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0
+        kCFAllocatorDefault, ts, 3 /* Hand */, 0, 0, eventMask, 0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0 /* isRange */, isTouch, 0
     );
     if (!parent) return;
 
@@ -176,26 +177,21 @@ static void pv_sb_injectTouch(PVTouchAction action, float normX, float normY, ui
         fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0019 /* DigitizerIsDisplayIntegrated */, 1);
     }
 
-    uint32_t fingerIdx = (fingerId == 0) ? 1 : (uint32_t)fingerId;
+    uint32_t fingerIdx = (fingerId == 0) ? 2 : (uint32_t)(fingerId + 1);
     SBIOHIDEventRef child = fn_sb_IOHIDEventCreateDigitizerFingerEvent(
-        kCFAllocatorDefault, ts, fingerIdx, 3, childMask,
-        x, y, 0.0, 0.0, 0.0, isTouch, isTouch, 0
+        kCFAllocatorDefault, ts, fingerIdx, fingerIdx, eventMask,
+        x, y, 0.0, 0.0, 90.0, isTouch, isTouch, 0
     );
     if (child) {
         if (fn_sb_IOHIDEventSetFloatValue) {
-            fn_sb_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, 0.04);
-            fn_sb_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, 0.04);
+            double radius = isTouch ? 5.0 : 0.0;
+            fn_sb_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, radius);
+            fn_sb_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, radius);
         }
         if (fn_sb_IOHIDEventAppendEvent) {
             fn_sb_IOHIDEventAppendEvent(parent, child, 0);
         }
         CFRelease(child);
-    }
-
-    if (fn_sb_IOHIDEventSetIntegerValue) {
-        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0007 /* DigitizerEventMask */, parentMask);
-        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0008 /* DigitizerRange */, isTouch ? 1 : 0);
-        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0009 /* DigitizerTouch */, isTouch ? 1 : 0);
     }
 
     CFRetain(parent);
@@ -204,8 +200,8 @@ static void pv_sb_injectTouch(PVTouchAction action, float normX, float normY, ui
             gSBLastDownTime = CFAbsoluteTimeGetCurrent();
         } else if (action == PVTouchUp || action == PVTouchCancel) {
             CFAbsoluteTime elapsed = CFAbsoluteTimeGetCurrent() - gSBLastDownTime;
-            if (elapsed >= 0.0 && elapsed < 0.05) {
-                usleep((useconds_t)((0.05 - elapsed) * 1000000.0));
+            if (elapsed >= 0.0 && elapsed < 0.045) {
+                usleep((useconds_t)((0.045 - elapsed) * 1000000.0));
             }
         }
         uint64_t sid = gSBSenderID;

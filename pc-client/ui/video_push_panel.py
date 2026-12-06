@@ -69,9 +69,9 @@ class VideoPushPanel(QWidget):
         layout.addWidget(hint)
 
         btn_row = QHBoxLayout()
-        self.btn_add_one = QPushButton("+ Chọn 1 Video")
-        self.btn_add_many = QPushButton("+ Chọn Nhiều Video")
-        self.btn_add_dir = QPushButton("+ Chọn Thư Mục")
+        self.btn_add_one = QPushButton("+ 1 Video")
+        self.btn_add_many = QPushButton("+ Nhiều Video")
+        self.btn_add_dir = QPushButton("+ Thư Mục")
         self.btn_add_one.clicked.connect(self._pick_single_video)
         self.btn_add_many.clicked.connect(self._pick_multi_videos)
         self.btn_add_dir.clicked.connect(self._pick_folder)
@@ -104,9 +104,9 @@ class VideoPushPanel(QWidget):
         layout.addWidget(self.table, 1)
 
         action_row = QHBoxLayout()
-        self.btn_clear_done = QPushButton("Xóa Đã Xong")
-        self.btn_clear_all = QPushButton("Xóa Danh Sách")
-        self.btn_push = QPushButton("Đẩy Video Lên Phone")
+        self.btn_clear_done = QPushButton("Xóa Xong")
+        self.btn_clear_all = QPushButton("Xóa Hết")
+        self.btn_push = QPushButton("Đẩy Video")
         self.btn_push.setStyleSheet(
             "background-color: #2563eb; color: white; font-weight: bold; padding: 8px 14px; border-radius: 6px;"
         )

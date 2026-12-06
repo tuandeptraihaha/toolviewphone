@@ -53,11 +53,14 @@ class ScreenWidget(QWidget):
             self._ping_text = f"{ping_ms:.0f} ms"
         self.update()
 
-    def update_frame(self, jpeg_bytes: bytes) -> None:
-        img = QImage.fromData(jpeg_bytes, "JPG")
-        if not img.isNull():
+    def update_image(self, img: QImage) -> None:
+        if img and not img.isNull():
             self._pixmap = QPixmap.fromImage(img)
             self.update()
+
+    def update_frame(self, jpeg_bytes: bytes) -> None:
+        img = QImage.fromData(jpeg_bytes, "JPG")
+        self.update_image(img)
 
     def clear_frame(self) -> None:
         self._pixmap = None

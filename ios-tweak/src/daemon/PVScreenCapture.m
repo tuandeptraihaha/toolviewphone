@@ -33,6 +33,7 @@ typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
 @property (nonatomic, assign) NSInteger nativeWidth;
 @property (nonatomic, assign) NSInteger nativeHeight;
 @property (nonatomic, assign) CFIndex lastDirtyCount;
+@property (nonatomic, assign) CFAbsoluteTime lastSendTime;
 @property (nonatomic, strong) NSData *cachedJPEG;
 @property (nonatomic, assign) uint16_t cachedW;
 @property (nonatomic, assign) uint16_t cachedH;
@@ -341,7 +342,13 @@ typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
     [_captureLock lock];
     @try {
         CFIndex dirty = CARenderServerGetDirtyFrameCount(NULL);
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         if (_cachedJPEG && dirty == _lastDirtyCount) {
+            // Skip duplicate frames so Wi-Fi stays congestion-free; send 1 keepalive/sec if idle
+            if ((now - _lastSendTime) < 1.0) {
+                return nil;
+            }
+            _lastSendTime = now;
             if (outWidth) *outWidth = _cachedW;
             if (outHeight) *outHeight = _cachedH;
             if (outOrientation) *outOrientation = 1;
@@ -381,6 +388,7 @@ typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
 
         if (jpeg && jpeg.length > 0) {
             _lastStatus = [NSString stringWithFormat:@"OK %ux%u (%s)", w, h, _accelerator ? "accel" : "direct"];
+            _lastSendTime = CFAbsoluteTimeGetCurrent();
             _cachedJPEG = jpeg;
             _cachedW = w;
             _cachedH = h;
