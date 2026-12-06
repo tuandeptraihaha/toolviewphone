@@ -12,7 +12,6 @@
 
 typedef CFTypeRef PVIOHIDEventSystemClientRef;
 typedef CFTypeRef PVIOHIDEventRef;
-typedef CFTypeRef PVIOHIDServiceRef;
 
 typedef PVIOHIDEventSystemClientRef (*PV_IOHIDEventSystemClientCreate)(CFAllocatorRef allocator);
 typedef PVIOHIDEventRef (*PV_IOHIDEventCreateDigitizerEvent)(
@@ -29,13 +28,7 @@ typedef PVIOHIDEventRef (*PV_IOHIDEventCreateKeyboardEvent)(
     uint32_t usage, Boolean down, uint32_t flags);
 typedef void (*PV_IOHIDEventAppendEvent)(PVIOHIDEventRef parent, PVIOHIDEventRef child, uint32_t options);
 typedef void (*PV_IOHIDEventSetIntegerValue)(PVIOHIDEventRef event, uint32_t field, CFIndex value);
-typedef void (*PV_IOHIDEventSetFloatValue)(PVIOHIDEventRef event, uint32_t field, double value);
-typedef void (*PV_IOHIDEventSetSenderID)(PVIOHIDEventRef event, uint64_t senderID);
-typedef uint64_t (*PV_IOHIDEventGetSenderID)(PVIOHIDEventRef event);
-typedef uint32_t (*PV_IOHIDEventGetType)(PVIOHIDEventRef event);
 typedef void (*PV_IOHIDEventSystemClientDispatchEvent)(PVIOHIDEventSystemClientRef client, PVIOHIDEventRef event);
-typedef void (*PV_IOHIDEventSystemClientScheduleWithRunLoop)(PVIOHIDEventSystemClientRef client, CFRunLoopRef runloop, CFStringRef mode);
-typedef void (*PV_IOHIDEventSystemClientRegisterEventCallback)(PVIOHIDEventSystemClientRef client, void *callback, void *target, void *refcon);
 typedef void (*PV_BKSHIDEventSetDigitizerInfo)(
     PVIOHIDEventRef event, uint32_t contextID, uint8_t systemGesturePossible,
     uint8_t isSystemGestureChange, CFStringRef displayUUID, double initialTouchTS, float maxForce);
@@ -46,30 +39,11 @@ static PV_IOHIDEventCreateDigitizerFingerEvent fn_IOHIDEventCreateDigitizerFinge
 static PV_IOHIDEventCreateKeyboardEvent fn_IOHIDEventCreateKeyboardEvent = NULL;
 static PV_IOHIDEventAppendEvent fn_IOHIDEventAppendEvent = NULL;
 static PV_IOHIDEventSetIntegerValue fn_IOHIDEventSetIntegerValue = NULL;
-static PV_IOHIDEventSetFloatValue fn_IOHIDEventSetFloatValue = NULL;
-static PV_IOHIDEventSetSenderID fn_IOHIDEventSetSenderID = NULL;
-static PV_IOHIDEventGetSenderID fn_IOHIDEventGetSenderID = NULL;
-static PV_IOHIDEventGetType fn_IOHIDEventGetType = NULL;
 static PV_IOHIDEventSystemClientDispatchEvent fn_IOHIDEventSystemClientDispatchEvent = NULL;
-static PV_IOHIDEventSystemClientScheduleWithRunLoop fn_IOHIDEventSystemClientScheduleWithRunLoop = NULL;
-static PV_IOHIDEventSystemClientRegisterEventCallback fn_IOHIDEventSystemClientRegisterEventCallback = NULL;
 static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
-
-static volatile uint64_t gHardwareDigitizerSenderID = 0;
-
-static void pv_hidMonitorCallback(void *target, void *refcon, PVIOHIDServiceRef service, PVIOHIDEventRef event) {
-    if (!event || !fn_IOHIDEventGetType || !fn_IOHIDEventGetSenderID) return;
-    if (fn_IOHIDEventGetType(event) == 11 /* kIOHIDEventTypeDigitizer */) {
-        uint64_t sid = fn_IOHIDEventGetSenderID(event);
-        if (sid != 0) {
-            gHardwareDigitizerSenderID = sid;
-        }
-    }
-}
 
 @interface PVTouchInjector ()
 @property (nonatomic, assign) PVIOHIDEventSystemClientRef hidClient;
-@property (nonatomic, assign) PVIOHIDEventSystemClientRef monitorClient;
 @property (nonatomic, strong) dispatch_queue_t hidQueue;
 @property (nonatomic, assign) CFAbsoluteTime lastDownTime;
 @end
@@ -87,13 +61,7 @@ static void pv_hidMonitorCallback(void *target, void *refcon, PVIOHIDServiceRef 
             fn_IOHIDEventCreateKeyboardEvent = (PV_IOHIDEventCreateKeyboardEvent)dlsym(iokit, "IOHIDEventCreateKeyboardEvent");
             fn_IOHIDEventAppendEvent = (PV_IOHIDEventAppendEvent)dlsym(iokit, "IOHIDEventAppendEvent");
             fn_IOHIDEventSetIntegerValue = (PV_IOHIDEventSetIntegerValue)dlsym(iokit, "IOHIDEventSetIntegerValue");
-            fn_IOHIDEventSetFloatValue = (PV_IOHIDEventSetFloatValue)dlsym(iokit, "IOHIDEventSetFloatValue");
-            fn_IOHIDEventSetSenderID = (PV_IOHIDEventSetSenderID)dlsym(iokit, "IOHIDEventSetSenderID");
-            fn_IOHIDEventGetSenderID = (PV_IOHIDEventGetSenderID)dlsym(iokit, "IOHIDEventGetSenderID");
-            fn_IOHIDEventGetType = (PV_IOHIDEventGetType)dlsym(iokit, "IOHIDEventGetType");
             fn_IOHIDEventSystemClientDispatchEvent = (PV_IOHIDEventSystemClientDispatchEvent)dlsym(iokit, "IOHIDEventSystemClientDispatchEvent");
-            fn_IOHIDEventSystemClientScheduleWithRunLoop = (PV_IOHIDEventSystemClientScheduleWithRunLoop)dlsym(iokit, "IOHIDEventSystemClientScheduleWithRunLoop");
-            fn_IOHIDEventSystemClientRegisterEventCallback = (PV_IOHIDEventSystemClientRegisterEventCallback)dlsym(iokit, "IOHIDEventSystemClientRegisterEventCallback");
         }
         void *bks = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
         if (bks) {
@@ -109,15 +77,6 @@ static void pv_hidMonitorCallback(void *target, void *refcon, PVIOHIDServiceRef 
         _hidQueue = dispatch_queue_create("com.phoneview.hid", DISPATCH_QUEUE_SERIAL);
         if (fn_IOHIDEventSystemClientCreate) {
             _hidClient = fn_IOHIDEventSystemClientCreate(kCFAllocatorDefault);
-            if (fn_IOHIDEventSystemClientScheduleWithRunLoop && fn_IOHIDEventSystemClientRegisterEventCallback) {
-                _monitorClient = fn_IOHIDEventSystemClientCreate(kCFAllocatorDefault);
-                if (_monitorClient) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        fn_IOHIDEventSystemClientScheduleWithRunLoop(_monitorClient, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
-                        fn_IOHIDEventSystemClientRegisterEventCallback(_monitorClient, (void *)pv_hidMonitorCallback, NULL, NULL);
-                    });
-                }
-            }
         }
     }
     return self;
@@ -127,10 +86,6 @@ static void pv_hidMonitorCallback(void *target, void *refcon, PVIOHIDServiceRef 
     if (_hidClient) {
         CFRelease(_hidClient);
         _hidClient = NULL;
-    }
-    if (_monitorClient) {
-        CFRelease(_monitorClient);
-        _monitorClient = NULL;
     }
 }
 
@@ -143,16 +98,13 @@ static void pv_hidMonitorCallback(void *target, void *refcon, PVIOHIDServiceRef 
                 _lastDownTime = CFAbsoluteTimeGetCurrent();
             } else if (action == PVTouchUp || action == PVTouchCancel) {
                 CFAbsoluteTime elapsed = CFAbsoluteTimeGetCurrent() - _lastDownTime;
-                if (elapsed >= 0.0 && elapsed < 0.045) {
-                    usleep((useconds_t)((0.045 - elapsed) * 1000000.0));
+                if (elapsed >= 0.0 && elapsed < 0.05) {
+                    usleep((useconds_t)((0.05 - elapsed) * 1000000.0));
                 }
             }
-        }
-        uint64_t sid = gHardwareDigitizerSenderID;
-        if (sid != 0 && fn_IOHIDEventSetSenderID) {
-            fn_IOHIDEventSetSenderID(eventRef, sid);
-        } else if (isTouchEvent && fn_BKSHIDEventSetDigitizerInfo) {
-            fn_BKSHIDEventSetDigitizerInfo(eventRef, 0, 0, 0, NULL, 0, 0.0f);
+            if (fn_BKSHIDEventSetDigitizerInfo) {
+                fn_BKSHIDEventSetDigitizerInfo(eventRef, 0, 0, 0, NULL, 0, 0.0f);
+            }
         }
         fn_IOHIDEventSystemClientDispatchEvent(_hidClient, eventRef);
         CFRelease(eventRef);
@@ -172,13 +124,13 @@ static void pv_hidMonitorCallback(void *target, void *refcon, PVIOHIDServiceRef 
     double y = fmax(0.0, fmin(1.0, (double)normY));
     uint64_t ts = mach_absolute_time();
 
+    Boolean inRange = (action == PVTouchDown || action == PVTouchMove);
     Boolean isTouch = (action == PVTouchDown || action == PVTouchMove);
-    // Exact Touch.xm child event masks: DOWN=3 (Range|Touch), MOVE=4 (Position), UP=2 (Touch)
-    uint32_t childMask = (action == PVTouchDown) ? 3 : ((action == PVTouchMove) ? 4 : 2);
+    uint32_t eventMask = (action == PVTouchMove) ? 0x04 /* Position */ : 0x03 /* Range | Touch */;
 
     PVIOHIDEventRef parent = fn_IOHIDEventCreateDigitizerEvent(
-        kCFAllocatorDefault, ts, 3 /* Hand */, 99, 1, 0, 0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0
+        kCFAllocatorDefault, ts, 3 /* Hand */, 0, 0, eventMask, 0,
+        0, 0, 0, 0, 0, inRange, isTouch, 0
     );
     if (!parent) return;
 
@@ -189,25 +141,18 @@ static void pv_hidMonitorCallback(void *target, void *refcon, PVIOHIDServiceRef 
 
     uint32_t fingerIdx = (fingerId == 0) ? 1 : (uint32_t)fingerId;
     PVIOHIDEventRef child = fn_IOHIDEventCreateDigitizerFingerEvent(
-        kCFAllocatorDefault, ts, fingerIdx, 3, childMask,
-        x, y, 0.0, 0.0, 0.0, isTouch, isTouch, 0
+        kCFAllocatorDefault, ts, fingerIdx, fingerIdx, eventMask,
+        x, y, 0.0, isTouch ? 1.0 : 0.0, 0.0, inRange, isTouch, 0
     );
 
     if (child) {
-        if (fn_IOHIDEventSetFloatValue) {
-            fn_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, 0.04);
-            fn_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, 0.04);
+        if (fn_IOHIDEventSetIntegerValue) {
+            fn_IOHIDEventSetIntegerValue(child, 0xB0019, 1);
         }
         if (fn_IOHIDEventAppendEvent) {
             fn_IOHIDEventAppendEvent(parent, child, 0);
         }
         CFRelease(child);
-    }
-
-    if (fn_IOHIDEventSetIntegerValue) {
-        fn_IOHIDEventSetIntegerValue(parent, 0xB0007 /* DigitizerEventMask */, 0x23);
-        fn_IOHIDEventSetIntegerValue(parent, 0xB0008 /* DigitizerRange */, isTouch ? 1 : 0);
-        fn_IOHIDEventSetIntegerValue(parent, 0xB0009 /* DigitizerTouch */, isTouch ? 1 : 0);
     }
 
     [self dispatchEvent:parent action:action isTouchEvent:YES];

@@ -213,7 +213,11 @@ class ScreenWidget(QWidget):
 
         if btn == Qt.MouseButton.RightButton:
             if not self._drag_moved:
-                self._show_context_menu(event.globalPosition().toPoint())
+                # Quick right-click acts as Home (XiaoWei-style); Shift+Right-click opens quick menu
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    self._show_context_menu(event.globalPosition().toPoint())
+                else:
+                    self.key_action.emit(self.device_key, "home")
                 return
             coords = self._map_to_normalized(event.position(), clamp=True)
             nx, ny = coords if coords else self._last_norm
