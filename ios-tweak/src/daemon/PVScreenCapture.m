@@ -2,6 +2,8 @@
 #import "PVScreenCapture.h"
 #import "../common/PVProtocol.h"
 #import <CoreImage/CoreImage.h>
+#import <CoreVideo/CoreVideo.h>
+#import <CoreVideo/CVPixelBufferIOSurface.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <ImageIO/ImageIO.h>
 #import <UIKit/UIKit.h>
@@ -20,6 +22,8 @@ extern CFIndex CARenderServerGetDirtyFrameCount(void *ctx);
 typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
 
 @interface PVScreenCapture ()
+@property (nonatomic, assign) CVPixelBufferRef srcPixelBuffer;
+@property (nonatomic, assign) CVPixelBufferRef dstPixelBuffer;
 @property (nonatomic, assign) IOSurfaceRef srcSurface;
 @property (nonatomic, assign) IOSurfaceRef dstSurface;
 @property (nonatomic, assign) PVIOSurfaceAcceleratorRef accelerator;
@@ -55,15 +59,27 @@ typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
     return self;
 }
 
-- (void)dealloc {
-    if (_srcSurface) {
+- (void)releaseSurfaces {
+    if (_srcPixelBuffer) {
+        CVPixelBufferRelease(_srcPixelBuffer);
+        _srcPixelBuffer = NULL;
+        _srcSurface = NULL;
+    } else if (_srcSurface) {
         CFRelease(_srcSurface);
         _srcSurface = NULL;
     }
-    if (_dstSurface) {
+    if (_dstPixelBuffer) {
+        CVPixelBufferRelease(_dstPixelBuffer);
+        _dstPixelBuffer = NULL;
+        _dstSurface = NULL;
+    } else if (_dstSurface) {
         CFRelease(_dstSurface);
         _dstSurface = NULL;
     }
+}
+
+- (void)dealloc {
+    [self releaseSurfaces];
     if (_accelerator) {
         CFRelease(_accelerator);
         _accelerator = NULL;
@@ -91,32 +107,53 @@ typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
     }
 }
 
-- (NSDictionary *)surfacePropertiesForWidth:(NSInteger)w height:(NSInteger)h {
-    int bytesPerElement = 4;
-    size_t bytesPerRow = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)(bytesPerElement * w));
-    if (bytesPerRow == 0) {
-        bytesPerRow = ((size_t)(bytesPerElement * w) + 63) & ~63;
+- (BOOL)allocateSurfaceWidth:(NSInteger)w
+                      height:(NSInteger)h
+                 pixelBuffer:(CVPixelBufferRef *)outPB
+                     surface:(IOSurfaceRef *)outSurf
+                    errorOut:(NSString **)outErr {
+    // Tier 1: CoreVideo IOSurface-backed CVPixelBuffer (auto-aligns for current hardware)
+    NSDictionary *cvAttrs = @{
+        (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        (__bridge NSString *)kCVPixelBufferIOSurfaceCoreAnimationCompatibilityKey: @YES
+    };
+    CVPixelBufferRef pb = NULL;
+    CVReturn cvRet = CVPixelBufferCreate(
+        kCFAllocatorDefault,
+        (size_t)w,
+        (size_t)h,
+        kCVPixelFormatType_32BGRA,
+        (__bridge CFDictionaryRef)cvAttrs,
+        &pb
+    );
+    if (cvRet == kCVReturnSuccess && pb) {
+        IOSurfaceRef surf = CVPixelBufferGetIOSurface(pb);
+        if (surf) {
+            *outPB = pb;
+            *outSurf = surf;
+            return YES;
+        }
+        CVPixelBufferRelease(pb);
     }
-    size_t allocSize = bytesPerRow * (size_t)h;
 
-    NSMutableDictionary *props = [@{
+    // Tier 2: Minimal IOSurfaceCreate (let kernel compute alignment & size)
+    NSDictionary *minProps = @{
         (__bridge NSString *)kIOSurfaceWidth: @(w),
         (__bridge NSString *)kIOSurfaceHeight: @(h),
-        (__bridge NSString *)kIOSurfaceBytesPerElement: @(bytesPerElement),
-        (__bridge NSString *)kIOSurfaceBytesPerRow: @(bytesPerRow),
-        (__bridge NSString *)kIOSurfaceAllocSize: @(allocSize),
-        (__bridge NSString *)kIOSurfacePixelFormat: @(0x42475241) // 'BGRA'
-    } mutableCopy];
-
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    if (cs) {
-        CFPropertyListRef csPlist = CGColorSpaceCopyPropertyList(cs);
-        if (csPlist) {
-            props[@"IOSurfaceColorSpace"] = CFBridgingRelease(csPlist);
-        }
-        CGColorSpaceRelease(cs);
+        (__bridge NSString *)kIOSurfaceBytesPerElement: @(4),
+        (__bridge NSString *)kIOSurfacePixelFormat: @(kCVPixelFormatType_32BGRA)
+    };
+    IOSurfaceRef rawSurf = IOSurfaceCreate((__bridge CFDictionaryRef)minProps);
+    if (rawSurf) {
+        *outPB = NULL;
+        *outSurf = rawSurf;
+        return YES;
     }
-    return props;
+
+    if (outErr) {
+        *outErr = [NSString stringWithFormat:@"Surface alloc failed (%ldx%ld, cvRet=%d)", (long)w, (long)h, (int)cvRet];
+    }
+    return NO;
 }
 
 - (BOOL)ensureSurfaces {
@@ -126,14 +163,16 @@ typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
         return YES;
     }
 
-    if (_srcSurface) { CFRelease(_srcSurface); _srcSurface = NULL; }
-    if (_dstSurface) { CFRelease(_dstSurface); _dstSurface = NULL; }
+    [self releaseSurfaces];
 
-    NSDictionary *props = [self surfacePropertiesForWidth:w height:h];
-    _srcSurface = IOSurfaceCreate((__bridge CFDictionaryRef)props);
-    _dstSurface = IOSurfaceCreate((__bridge CFDictionaryRef)props);
-    if (!_srcSurface || !_dstSurface) {
-        _lastStatus = @"IOSurfaceCreate returned NULL";
+    NSString *err = nil;
+    if (![self allocateSurfaceWidth:w height:h pixelBuffer:&_srcPixelBuffer surface:&_srcSurface errorOut:&err]) {
+        _lastStatus = err ?: @"srcSurface alloc failed";
+        return NO;
+    }
+    if (![self allocateSurfaceWidth:w height:h pixelBuffer:&_dstPixelBuffer surface:&_dstSurface errorOut:&err]) {
+        _lastStatus = err ?: @"dstSurface alloc failed";
+        [self releaseSurfaces];
         return NO;
     }
 
