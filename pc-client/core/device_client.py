@@ -21,6 +21,7 @@ from .protocol import (
     MsgType,
     decode_video_frame,
     encode_json_packet,
+    encode_multi_touch_packet,
     encode_packet,
     encode_touch_packet,
     encode_video_chunk_packet,
@@ -188,6 +189,9 @@ class IOSDeviceClient(QObject):
 
     def send_touch(self, action: int, norm_x: float, norm_y: float, finger_id: int = 1) -> None:
         self._send_raw(encode_touch_packet(action, norm_x, norm_y, finger_id))
+
+    def send_multi_touch(self, fingers: list) -> None:
+        self._send_raw(encode_multi_touch_packet(fingers))
 
     def send_key_action(self, action: str) -> None:
         self._send_raw(encode_json_packet(MsgType.KEY_ACTION, {"action": action}))

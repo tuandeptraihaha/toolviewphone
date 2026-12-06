@@ -1,8 +1,9 @@
 # pc-client/ui/screen_widget.py
 """Interactive iOS screen canvas with aspect-ratio mapping and mouse/touch injection."""
 
+import math
 import time
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from PyQt6.QtCore import QPointF, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPen, QPixmap, QWheelEvent
@@ -13,6 +14,7 @@ from core.protocol import TouchAction
 
 class ScreenWidget(QWidget):
     touch_event = pyqtSignal(str, int, float, float)  # device_key, action, nx, ny
+    multi_touch_event = pyqtSignal(str, list)         # device_key, [(fid, act, nx, ny), ...]
     key_action = pyqtSignal(str, str)                 # device_key, action_name
     text_typed = pyqtSignal(str, str, bool)           # device_key, text, submit
     selected = pyqtSignal(str)                        # device_key
@@ -33,6 +35,7 @@ class ScreenWidget(QWidget):
         self._wheel_busy = False
         self._ripple_pos: Optional[QPointF] = None
         self._ripple_alpha = 0
+        self._multi_ripples: List[QPointF] = []
         self._fps_text = ""
         self._ping_text = ""
         self._is_active_selection = False
@@ -137,6 +140,12 @@ class ScreenWidget(QWidget):
             painter.setPen(QPen(QColor(147, 197, 253, self._ripple_alpha), 2))
             painter.drawEllipse(self._ripple_pos, 14, 14)
 
+        if self._multi_ripples and not self._frame_rect.isEmpty():
+            painter.setBrush(QColor(16, 185, 129, 150))
+            painter.setPen(QPen(QColor(110, 231, 183, 220), 2))
+            for pt in self._multi_ripples:
+                painter.drawEllipse(pt, 12, 12)
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self.selected.emit(self.device_key)
         if not self.device_key or self._dragging:
@@ -238,6 +247,61 @@ class ScreenWidget(QWidget):
             self.touch_event.emit(self.device_key, int(TouchAction.MOVE), nx, ny)
             self.touch_event.emit(self.device_key, int(TouchAction.UP), nx, ny)
 
+    def trigger_pinch(self, zoom_in: bool = True, cx: float = 0.5, cy: float = 0.5) -> None:
+        if not self.device_key or self._wheel_busy:
+            return
+        self._wheel_busy = True
+        r0 = 0.05 if zoom_in else 0.22
+        r1 = 0.22 if zoom_in else 0.05
+        self._run_two_finger_gesture(cx, cy, r0, r1, 0.78, 0.78)
+
+    def trigger_rotate(self, clockwise: bool = True, cx: float = 0.5, cy: float = 0.5) -> None:
+        if not self.device_key or self._wheel_busy:
+            return
+        self._wheel_busy = True
+        a0 = 0.4
+        a1 = a0 + (0.55 if clockwise else -0.55)
+        self._run_two_finger_gesture(cx, cy, 0.16, 0.16, a0, a1)
+
+    def _run_two_finger_gesture(
+        self, cx: float, cy: float, r0: float, r1: float, a0: float, a1: float
+    ) -> None:
+        key = self.device_key
+        steps = 6
+
+        def pair_at(t: float, act: int):
+            r = r0 + (r1 - r0) * t
+            ang = a0 + (a1 - a0) * t
+            dx = r * math.cos(ang)
+            dy = r * math.sin(ang) * 0.65
+            p1 = (max(0.03, min(0.97, cx - dx)), max(0.03, min(0.97, cy - dy)))
+            p2 = (max(0.03, min(0.97, cx + dx)), max(0.03, min(0.97, cy + dy)))
+            if not self._frame_rect.isEmpty():
+                self._multi_ripples = [
+                    QPointF(self._frame_rect.left() + p1[0] * self._frame_rect.width(),
+                            self._frame_rect.top() + p1[1] * self._frame_rect.height()),
+                    QPointF(self._frame_rect.left() + p2[0] * self._frame_rect.width(),
+                            self._frame_rect.top() + p2[1] * self._frame_rect.height()),
+                ]
+                self.update()
+            self.multi_touch_event.emit(key, [
+                (1, act, p1[0], p1[1]),
+                (2, act, p2[0], p2[1]),
+            ])
+
+        pair_at(0.0, int(TouchAction.DOWN))
+        for i in range(1, steps):
+            frac = i / float(steps)
+            QTimer.singleShot(i * 18, lambda f=frac: pair_at(f, int(TouchAction.MOVE)))
+
+        def finish() -> None:
+            pair_at(1.0, int(TouchAction.UP))
+            self._multi_ripples = []
+            self._wheel_busy = False
+            self.update()
+
+        QTimer.singleShot(steps * 18 + 10, finish)
+
     def wheelEvent(self, event: QWheelEvent) -> None:
         if not self.device_key or self._frame_rect.isEmpty() or self._dragging or self._wheel_busy:
             return
@@ -248,6 +312,15 @@ class ScreenWidget(QWidget):
         delta = event.angleDelta().y()
         if delta == 0:
             return
+
+        mods = event.modifiers()
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            self.trigger_pinch(zoom_in=(delta > 0), cx=nx, cy=ny)
+            return
+        if mods & Qt.KeyboardModifier.AltModifier:
+            self.trigger_rotate(clockwise=(delta > 0), cx=nx, cy=ny)
+            return
+
         self._wheel_busy = True
         step = 0.16 if delta > 0 else -0.16
         ny2 = max(0.05, min(0.95, ny + step))

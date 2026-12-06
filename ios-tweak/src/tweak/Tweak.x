@@ -153,10 +153,24 @@ static void pv_sb_initHID(void) {
     });
 }
 
-static void pv_sb_dispatchDigitizer(PVTouchAction action, double x, double y, uint8_t fingerId) {
+typedef struct {
+    uint8_t fingerId;
+    uint8_t action;
+    float x;
+    float y;
+} PVFingerEntry;
+
+static void pv_sb_dispatchMultiDigitizer(const PVFingerEntry *entries, uint8_t count) {
+    if (!entries || count == 0) return;
     uint64_t ts = mach_absolute_time();
-    Boolean isTouch = (action == PVTouchDown || action == PVTouchMove);
-    uint32_t childMask = (action == PVTouchDown) ? 3 : ((action == PVTouchMove) ? 4 : 3);
+
+    Boolean anyTouching = false;
+    for (uint8_t i = 0; i < count; i++) {
+        if (entries[i].action == PVTouchDown || entries[i].action == PVTouchMove) {
+            anyTouching = true;
+            break;
+        }
+    }
 
     SBIOHIDEventRef parent = fn_sb_IOHIDEventCreateDigitizerEvent(
         kCFAllocatorDefault, ts, 3 /* Hand */, 99, 1, 0, 0,
@@ -169,26 +183,34 @@ static void pv_sb_dispatchDigitizer(PVTouchAction action, double x, double y, ui
         fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0019 /* DigitizerIsDisplayIntegrated */, 1);
     }
 
-    uint32_t fingerIdx = (fingerId == 0) ? 1 : (uint32_t)fingerId;
-    SBIOHIDEventRef child = fn_sb_IOHIDEventCreateDigitizerFingerEvent(
-        kCFAllocatorDefault, ts, fingerIdx, 3, childMask,
-        x, y, 0.0, 0.0, 0.0, isTouch, isTouch, 0
-    );
-    if (child) {
-        if (fn_sb_IOHIDEventSetFloatValue) {
-            fn_sb_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, 0.04);
-            fn_sb_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, 0.04);
+    for (uint8_t i = 0; i < count; i++) {
+        uint8_t act = entries[i].action;
+        Boolean isTouch = (act == PVTouchDown || act == PVTouchMove);
+        uint32_t childMask = (act == PVTouchDown) ? 3 : ((act == PVTouchMove) ? 4 : 3);
+        uint32_t fingerIdx = (entries[i].fingerId == 0) ? (uint32_t)(i + 1) : (uint32_t)entries[i].fingerId;
+        double fx = fmax(0.0, fmin(1.0, (double)entries[i].x));
+        double fy = fmax(0.0, fmin(1.0, (double)entries[i].y));
+
+        SBIOHIDEventRef child = fn_sb_IOHIDEventCreateDigitizerFingerEvent(
+            kCFAllocatorDefault, ts, fingerIdx, 3, childMask,
+            fx, fy, 0.0, 0.0, 0.0, isTouch, isTouch, 0
+        );
+        if (child) {
+            if (fn_sb_IOHIDEventSetFloatValue) {
+                fn_sb_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, 0.04);
+                fn_sb_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, 0.04);
+            }
+            if (fn_sb_IOHIDEventAppendEvent) {
+                fn_sb_IOHIDEventAppendEvent(parent, child, 0);
+            }
+            CFRelease(child);
         }
-        if (fn_sb_IOHIDEventAppendEvent) {
-            fn_sb_IOHIDEventAppendEvent(parent, child, 0);
-        }
-        CFRelease(child);
     }
 
     if (fn_sb_IOHIDEventSetIntegerValue) {
         fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0007 /* DigitizerEventMask */, 0x23);
-        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0008 /* DigitizerRange */, isTouch ? 1 : 0);
-        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0009 /* DigitizerTouch */, isTouch ? 1 : 0);
+        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0008 /* DigitizerRange */, anyTouching ? 1 : 0);
+        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0009 /* DigitizerTouch */, anyTouching ? 1 : 0);
     }
 
     uint64_t sid = gSBSenderID;
@@ -199,6 +221,24 @@ static void pv_sb_dispatchDigitizer(PVTouchAction action, double x, double y, ui
     }
     fn_sb_IOHIDEventSystemClientDispatchEvent(gSBHidClient, parent);
     CFRelease(parent);
+}
+
+static void pv_sb_dispatchDigitizer(PVTouchAction action, double x, double y, uint8_t fingerId) {
+    PVFingerEntry entry = { fingerId, (uint8_t)action, (float)x, (float)y };
+    pv_sb_dispatchMultiDigitizer(&entry, 1);
+}
+
+static void pv_sb_injectMultiTouch(const PVFingerEntry *entries, uint8_t count) {
+    pv_sb_initHID();
+    if (!gSBHidClient || !fn_sb_IOHIDEventCreateDigitizerEvent || !fn_sb_IOHIDEventCreateDigitizerFingerEvent || !fn_sb_IOHIDEventSystemClientDispatchEvent) {
+        return;
+    }
+    if (!entries || count == 0 || count > 5) return;
+    gSBTouchCount++;
+    NSData *copyData = [NSData dataWithBytes:entries length:(NSUInteger)(count * sizeof(PVFingerEntry))];
+    dispatch_async(gSBHidQueue, ^{
+        pv_sb_dispatchMultiDigitizer((const PVFingerEntry *)copyData.bytes, count);
+    });
 }
 
 static void pv_sb_injectTouch(PVTouchAction action, float normX, float normY, uint8_t fingerId) {
@@ -357,13 +397,28 @@ static void pv_handleBridgeClient(int cfd) {
             pv_sb_injectTouch(action, nx, ny, fingerId);
         } else if (op == 0x04) {
             pv_sb_initHID();
-            NSString *diag = [NSString stringWithFormat:@"sb=1.0.12 hid=%d sid=0x%llx bks=%d cnt=%llu",
+            NSString *diag = [NSString stringWithFormat:@"sb=1.0.13 hid=%d sid=0x%llx bks=%d cnt=%llu",
                               gSBHidClient ? 1 : 0, (unsigned long long)gSBSenderID,
                               fn_sb_BKSHIDEventSetDigitizerInfo ? 1 : 0, (unsigned long long)gSBTouchCount];
             NSData *d = [diag dataUsingEncoding:NSUTF8StringEncoding];
             uint32_t netLen = htonl((uint32_t)d.length);
             PVSendAll(cfd, &netLen, 4);
             PVSendAll(cfd, d.bytes, d.length);
+        } else if (op == 0x05) {
+            uint8_t count = 0;
+            if (!PVRecvAll(cfd, &count, 1)) break;
+            if (count == 0 || count > 5) break;
+            uint8_t raw[50];
+            if (!PVRecvAll(cfd, raw, (size_t)count * 10)) break;
+            PVFingerEntry entries[5];
+            for (uint8_t i = 0; i < count; i++) {
+                const uint8_t *p = raw + (i * 10);
+                entries[i].fingerId = p[0];
+                entries[i].action = p[1];
+                memcpy(&entries[i].x, p + 2, 4);
+                memcpy(&entries[i].y, p + 6, 4);
+            }
+            pv_sb_injectMultiTouch(entries, count);
         } else {
             break;
         }

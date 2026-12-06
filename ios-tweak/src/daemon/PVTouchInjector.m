@@ -98,14 +98,7 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
     }
 }
 
-- (BOOL)sendTouchViaSpringBoard:(PVTouchAction)action normX:(float)normX normY:(float)normY fingerId:(uint8_t)fingerId {
-    uint8_t pkt[11];
-    pkt[0] = 0x03;
-    pkt[1] = (uint8_t)action;
-    memcpy(pkt + 2, &normX, 4);
-    memcpy(pkt + 6, &normY, 4);
-    pkt[10] = fingerId;
-
+- (BOOL)sendSBBridgePacket:(const void *)bytes length:(size_t)len {
     [_sbLock lock];
     @try {
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -127,7 +120,7 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
                 }
                 _sbTouchFD = fd;
             }
-            if (PVSendAll(_sbTouchFD, pkt, sizeof(pkt))) {
+            if (PVSendAll(_sbTouchFD, bytes, len)) {
                 return YES;
             }
             close(_sbTouchFD);
@@ -137,6 +130,25 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
         [_sbLock unlock];
     }
     return NO;
+}
+
+- (BOOL)sendTouchViaSpringBoard:(PVTouchAction)action normX:(float)normX normY:(float)normY fingerId:(uint8_t)fingerId {
+    uint8_t pkt[11];
+    pkt[0] = 0x03;
+    pkt[1] = (uint8_t)action;
+    memcpy(pkt + 2, &normX, 4);
+    memcpy(pkt + 6, &normY, 4);
+    pkt[10] = fingerId;
+    return [self sendSBBridgePacket:pkt length:sizeof(pkt)];
+}
+
+- (void)injectMultiTouchPayload:(NSData *)payload {
+    if (!payload || payload.length < 11) return;
+    NSMutableData *pkt = [NSMutableData dataWithCapacity:1 + payload.length];
+    uint8_t op = 0x05;
+    [pkt appendBytes:&op length:1];
+    [pkt appendData:payload];
+    [self sendSBBridgePacket:pkt.bytes length:pkt.length];
 }
 
 - (void)dispatchEvent:(PVIOHIDEventRef)eventRef action:(PVTouchAction)action isTouchEvent:(BOOL)isTouchEvent {

@@ -3,7 +3,7 @@ import json
 import socket
 import struct
 from enum import IntEnum
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 DEFAULT_PORT = 27183
@@ -18,6 +18,7 @@ class MsgType(IntEnum):
     TEXT_INPUT = 0x12
     STREAM_CONFIG = 0x13
     CLIPBOARD_SYNC = 0x14
+    MULTI_TOUCH = 0x15
     VIDEO_PUSH_START = 0x20
     VIDEO_PUSH_CHUNK = 0x21
     VIDEO_PUSH_END = 0x22
@@ -49,6 +50,17 @@ def encode_touch_packet(action: int, norm_x: float, norm_y: float, finger_id: in
     ny = max(0.0, min(1.0, float(norm_y)))
     payload = struct.pack("<BffB", int(action), nx, ny, int(finger_id) & 0xFF)
     return encode_packet(MsgType.TOUCH_EVENT, payload)
+
+
+def encode_multi_touch_packet(fingers: List[Tuple[int, int, float, float]]) -> bytes:
+    """Encode 1..5 fingers: each tuple is (finger_id, action, norm_x, norm_y)."""
+    clamped = fingers[:5]
+    buf = bytearray(struct.pack(">B", len(clamped)))
+    for fid, act, nx, ny in clamped:
+        cx = max(0.0, min(1.0, float(nx)))
+        cy = max(0.0, min(1.0, float(ny)))
+        buf.extend(struct.pack("<BBff", int(fid) & 0xFF, int(act) & 0xFF, cx, cy))
+    return encode_packet(MsgType.MULTI_TOUCH, bytes(buf))
 
 
 def encode_video_chunk_packet(transfer_id: str, chunk: bytes) -> bytes:

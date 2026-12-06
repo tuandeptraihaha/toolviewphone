@@ -83,6 +83,8 @@ def run_tests() -> None:
     client.send_key_action("home")
     client.send_text("hello phoneview", submit=True)
     client.send_clipboard("pc_clip_123")
+    client.send_multi_touch([(1, TouchAction.DOWN, 0.4, 0.4), (2, TouchAction.DOWN, 0.6, 0.6)])
+    client.send_multi_touch([(1, TouchAction.UP, 0.3, 0.3), (2, TouchAction.UP, 0.7, 0.7)])
 
     # Enqueue 3 videos (batch multi-video push)
     for idx, p in enumerate(tmp_files, start=1):
@@ -111,7 +113,7 @@ def run_tests() -> None:
     assert done_ev.is_set(), "Timed out waiting for 3 batch videos"
     assert all(ok for _, ok, _ in events["done"]), f"Video upload failed: {events['done']}"
     assert len(server.received_videos) == 3, f"Expected 3 received videos, got {len(server.received_videos)}"
-    assert len(server.touch_log) == 3, f"Expected 3 touch events, got {server.touch_log}"
+    assert len(server.touch_log) == 7, f"Expected 7 touch events (3 single + 4 multi), got {server.touch_log}"
     assert "home" in server.key_log, f"Expected 'home' key action, got {server.key_log}"
     assert ("hello phoneview", True) in server.text_log, f"Expected text input, got {server.text_log}"
     assert events["clip"] == "pc_clip_123_ios", f"Expected clipboard sync, got {events['clip']}"

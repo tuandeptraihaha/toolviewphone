@@ -348,6 +348,10 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
             }
             break;
         }
+        case PVMsgMultiTouch: {
+            [_injector injectMultiTouchPayload:payload];
+            break;
+        }
         case PVMsgKeyAction: {
             NSDictionary *d = PVDecodeJSON(payload);
             NSString *act = d[@"action"];

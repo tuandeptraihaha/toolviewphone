@@ -125,6 +125,13 @@ class MockIOSServer:
                 act, nx, ny, fid = struct.unpack("<BffB", payload[:10])
                 self.touch_log.append((act, round(nx, 3), round(ny, 3), fid))
                 self._last_touch = (nx, ny)
+            elif mtype == MsgType.MULTI_TOUCH and len(payload) >= 11:
+                cnt = payload[0]
+                for i in range(cnt):
+                    off = 1 + i * 10
+                    if off + 10 <= len(payload):
+                        fid, act, nx, ny = struct.unpack("<BBff", payload[off : off + 10])
+                        self.touch_log.append((act, round(nx, 3), round(ny, 3), fid))
             elif mtype == MsgType.KEY_ACTION:
                 d = json.loads(payload.decode("utf-8"))
                 self.key_log.append(d.get("action"))
