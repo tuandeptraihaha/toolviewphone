@@ -369,11 +369,20 @@ class MainWindow(QMainWindow):
         self._connect_wifi(dev.ip, dev.port, dev.name)
 
     def connect_wifi_manual(self) -> None:
-        ip = self.ip_input.text().strip()
-        if not ip:
+        raw = self.ip_input.text().strip()
+        if not raw:
             QMessageBox.warning(self, "Thiếu IP", "Vui lòng nhập IP của iPhone (xem trong app PhoneView trên iPhone).")
             return
-        self._connect_wifi(ip, self._parsed_port(), f"iPhone ({ip})")
+        ip = raw
+        port = self._parsed_port()
+        if ":" in raw and raw.count(":") == 1:
+            host_part, port_part = raw.split(":", 1)
+            ip = host_part.strip()
+            if port_part.strip().isdigit():
+                p = int(port_part.strip())
+                if 1 <= p <= 65535:
+                    port = p
+        self._connect_wifi(ip, port, f"iPhone ({ip})")
 
     def _connect_wifi(self, ip: str, port: int, name: str) -> None:
         key = f"wifi:{ip}:{port}"
