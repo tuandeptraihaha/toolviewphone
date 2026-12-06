@@ -193,6 +193,9 @@ class IOSDeviceClient(QObject):
     def send_multi_touch(self, fingers: list) -> None:
         self._send_raw(encode_multi_touch_packet(fingers))
 
+    def send_gesture(self, gesture_dict: Dict[str, Any]) -> None:
+        self._send_raw(encode_json_packet(MsgType.GESTURE_CMD, gesture_dict))
+
     def send_key_action(self, action: str) -> None:
         self._send_raw(encode_json_packet(MsgType.KEY_ACTION, {"action": action}))
 

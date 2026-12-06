@@ -189,6 +189,9 @@ class MockIOSServer:
                 txt = d.get("text", "")
                 self.text_log.append(("clip:" + txt, False))
                 send_pkt(encode_json_packet(MsgType.CLIPBOARD_SYNC, {"text": txt + "_ios"}))
+            elif mtype == MsgType.GESTURE_CMD:
+                d = json.loads(payload.decode("utf-8"))
+                self.key_log.append("gesture:" + str(d.get("gesture", "")))
 
         active[0] = False
         try:

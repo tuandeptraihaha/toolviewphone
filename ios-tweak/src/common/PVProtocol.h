@@ -17,6 +17,7 @@ typedef NS_ENUM(uint8_t, PVMessageType) {
     PVMsgStreamConfig    = 0x13,
     PVMsgClipboardSync   = 0x14,
     PVMsgMultiTouch      = 0x15,
+    PVMsgGestureCmd      = 0x16,
     PVMsgVideoPushStart  = 0x20,
     PVMsgVideoPushChunk  = 0x21,
     PVMsgVideoPushEnd    = 0x22,

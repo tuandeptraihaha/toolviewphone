@@ -15,6 +15,7 @@ from core.protocol import TouchAction
 class ScreenWidget(QWidget):
     touch_event = pyqtSignal(str, int, float, float)  # device_key, action, nx, ny
     multi_touch_event = pyqtSignal(str, list)         # device_key, [(fid, act, nx, ny), ...]
+    gesture_cmd = pyqtSignal(str, dict)               # device_key, gesture payload
     key_action = pyqtSignal(str, str)                 # device_key, action_name
     text_typed = pyqtSignal(str, str, bool)           # device_key, text, submit
     selected = pyqtSignal(str)                        # device_key
@@ -36,6 +37,7 @@ class ScreenWidget(QWidget):
         self._ripple_pos: Optional[QPointF] = None
         self._ripple_alpha = 0
         self._multi_ripples: List[QPointF] = []
+        self._anchor_norm: Optional[Tuple[float, float]] = None
         self._fps_text = ""
         self._ping_text = ""
         self._is_active_selection = False
@@ -146,6 +148,13 @@ class ScreenWidget(QWidget):
             for pt in self._multi_ripples:
                 painter.drawEllipse(pt, 12, 12)
 
+        if self._anchor_norm and not self._frame_rect.isEmpty():
+            ax = self._frame_rect.left() + self._anchor_norm[0] * self._frame_rect.width()
+            ay = self._frame_rect.top() + self._anchor_norm[1] * self._frame_rect.height()
+            painter.setBrush(QColor(245, 158, 11, 170))
+            painter.setPen(QPen(QColor(253, 224, 71, 240), 2))
+            painter.drawEllipse(QPointF(ax, ay), 12, 12)
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self.selected.emit(self.device_key)
         if not self.device_key or self._dragging:
@@ -168,6 +177,16 @@ class ScreenWidget(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             coords = self._map_to_normalized(event.position(), clamp=False)
             if coords:
+                # Shift + Left-Click toggles 2nd finger multi-touch anchor pin
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    if self._anchor_norm is not None:
+                        self.touch_event.emit(self.device_key, int(TouchAction.UP), self._anchor_norm[0], self._anchor_norm[1])
+                        self._anchor_norm = None
+                    else:
+                        self._anchor_norm = coords
+                    self.update()
+                    return
+
                 self._dragging = True
                 self._drag_button = Qt.MouseButton.LeftButton
                 self._press_pos = event.position()
@@ -178,7 +197,13 @@ class ScreenWidget(QWidget):
                 self._ripple_pos = event.position()
                 self._ripple_alpha = 180
                 self._ripple_timer.start(25)
-                self.touch_event.emit(self.device_key, int(TouchAction.DOWN), coords[0], coords[1])
+                if self._anchor_norm is not None:
+                    self.multi_touch_event.emit(self.device_key, [
+                        (1, int(TouchAction.DOWN), self._anchor_norm[0], self._anchor_norm[1]),
+                        (2, int(TouchAction.DOWN), coords[0], coords[1]),
+                    ])
+                else:
+                    self.touch_event.emit(self.device_key, int(TouchAction.DOWN), coords[0], coords[1])
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if not self._dragging or not self.device_key:
@@ -201,8 +226,7 @@ class ScreenWidget(QWidget):
                 self._ripple_timer.start(25)
                 self.touch_event.emit(self.device_key, int(TouchAction.DOWN), self._press_norm[0], self._press_norm[1])
         else:
-            # Left button: 8px tap deadzone so slight tremor never breaks icon clicks
-            if not self._drag_moved and dist_sq < 64.0:
+            if not self._drag_moved and dist_sq < 36.0:
                 return
             self._drag_moved = True
 
@@ -212,7 +236,13 @@ class ScreenWidget(QWidget):
             self._last_move_ts = now
             self._ripple_pos = event.position()
             self._ripple_alpha = 140
-            self.touch_event.emit(self.device_key, int(TouchAction.MOVE), coords[0], coords[1])
+            if self._drag_button == Qt.MouseButton.LeftButton and self._anchor_norm is not None:
+                self.multi_touch_event.emit(self.device_key, [
+                    (1, int(TouchAction.MOVE), self._anchor_norm[0], self._anchor_norm[1]),
+                    (2, int(TouchAction.MOVE), coords[0], coords[1]),
+                ])
+            else:
+                self.touch_event.emit(self.device_key, int(TouchAction.MOVE), coords[0], coords[1])
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if not self._dragging or not self.device_key:
@@ -226,7 +256,6 @@ class ScreenWidget(QWidget):
 
         if btn == Qt.MouseButton.RightButton:
             if not self._drag_moved:
-                # Quick right-click acts as Home (XiaoWei-style); Shift+Right-click opens quick menu
                 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                     self._show_context_menu(event.globalPosition().toPoint())
                 else:
@@ -238,69 +267,68 @@ class ScreenWidget(QWidget):
             self.touch_event.emit(self.device_key, int(TouchAction.UP), nx, ny)
             return
 
-        # Left button release: if inside tap deadzone, release cleanly at exact press coordinates
-        if not self._drag_moved:
-            self.touch_event.emit(self.device_key, int(TouchAction.UP), self._press_norm[0], self._press_norm[1])
+        coords = self._map_to_normalized(event.position(), clamp=True)
+        nx, ny = (coords if (self._drag_moved and coords) else (self._last_norm if self._drag_moved else self._press_norm))
+        if self._anchor_norm is not None:
+            self.multi_touch_event.emit(self.device_key, [
+                (1, int(TouchAction.UP), self._anchor_norm[0], self._anchor_norm[1]),
+                (2, int(TouchAction.UP), nx, ny),
+            ])
+        elif not self._drag_moved:
+            self.touch_event.emit(self.device_key, int(TouchAction.UP), nx, ny)
         else:
-            coords = self._map_to_normalized(event.position(), clamp=True)
-            nx, ny = coords if coords else self._last_norm
             self.touch_event.emit(self.device_key, int(TouchAction.MOVE), nx, ny)
             self.touch_event.emit(self.device_key, int(TouchAction.UP), nx, ny)
 
-    def trigger_pinch(self, zoom_in: bool = True, cx: float = 0.5, cy: float = 0.5) -> None:
-        if not self.device_key or self._wheel_busy:
+    def trigger_swipe(self, direction: str, duration_ms: int = 260) -> None:
+        if not self.device_key:
             return
-        self._wheel_busy = True
-        r0 = 0.05 if zoom_in else 0.22
-        r1 = 0.22 if zoom_in else 0.05
-        self._run_two_finger_gesture(cx, cy, r0, r1, 0.78, 0.78)
+        presets = {
+            "left": (0.82, 0.50, 0.18, 0.50),
+            "right": (0.18, 0.50, 0.82, 0.50),
+            "up": (0.50, 0.78, 0.50, 0.22),
+            "down": (0.50, 0.22, 0.50, 0.78),
+        }
+        coords = presets.get(direction)
+        if coords:
+            self.gesture_cmd.emit(self.device_key, {
+                "gesture": "swipe",
+                "x1": coords[0], "y1": coords[1],
+                "x2": coords[2], "y2": coords[3],
+                "duration_ms": duration_ms,
+            })
+
+    def trigger_long_press(self, duration_ms: int = 800) -> None:
+        if not self.device_key:
+            return
+        nx, ny = self._last_norm
+        self.gesture_cmd.emit(self.device_key, {
+            "gesture": "long_press",
+            "x": nx, "y": ny,
+            "duration_ms": duration_ms,
+        })
+
+    def trigger_pinch(self, zoom_in: bool = True, cx: float = 0.5, cy: float = 0.5) -> None:
+        if not self.device_key:
+            return
+        self.gesture_cmd.emit(self.device_key, {
+            "gesture": "pinch",
+            "cx": cx, "cy": cy,
+            "r0": 0.05 if zoom_in else 0.23,
+            "r1": 0.23 if zoom_in else 0.05,
+            "duration_ms": 320,
+        })
 
     def trigger_rotate(self, clockwise: bool = True, cx: float = 0.5, cy: float = 0.5) -> None:
-        if not self.device_key or self._wheel_busy:
+        if not self.device_key:
             return
-        self._wheel_busy = True
-        a0 = 0.4
-        a1 = a0 + (0.55 if clockwise else -0.55)
-        self._run_two_finger_gesture(cx, cy, 0.16, 0.16, a0, a1)
-
-    def _run_two_finger_gesture(
-        self, cx: float, cy: float, r0: float, r1: float, a0: float, a1: float
-    ) -> None:
-        key = self.device_key
-        steps = 6
-
-        def pair_at(t: float, act: int):
-            r = r0 + (r1 - r0) * t
-            ang = a0 + (a1 - a0) * t
-            dx = r * math.cos(ang)
-            dy = r * math.sin(ang) * 0.65
-            p1 = (max(0.03, min(0.97, cx - dx)), max(0.03, min(0.97, cy - dy)))
-            p2 = (max(0.03, min(0.97, cx + dx)), max(0.03, min(0.97, cy + dy)))
-            if not self._frame_rect.isEmpty():
-                self._multi_ripples = [
-                    QPointF(self._frame_rect.left() + p1[0] * self._frame_rect.width(),
-                            self._frame_rect.top() + p1[1] * self._frame_rect.height()),
-                    QPointF(self._frame_rect.left() + p2[0] * self._frame_rect.width(),
-                            self._frame_rect.top() + p2[1] * self._frame_rect.height()),
-                ]
-                self.update()
-            self.multi_touch_event.emit(key, [
-                (1, act, p1[0], p1[1]),
-                (2, act, p2[0], p2[1]),
-            ])
-
-        pair_at(0.0, int(TouchAction.DOWN))
-        for i in range(1, steps):
-            frac = i / float(steps)
-            QTimer.singleShot(i * 18, lambda f=frac: pair_at(f, int(TouchAction.MOVE)))
-
-        def finish() -> None:
-            pair_at(1.0, int(TouchAction.UP))
-            self._multi_ripples = []
-            self._wheel_busy = False
-            self.update()
-
-        QTimer.singleShot(steps * 18 + 10, finish)
+        self.gesture_cmd.emit(self.device_key, {
+            "gesture": "rotate",
+            "cx": cx, "cy": cy,
+            "radius": 0.16,
+            "angle_deg": 45.0 if clockwise else -45.0,
+            "duration_ms": 350,
+        })
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         if not self.device_key or self._frame_rect.isEmpty() or self._dragging or self._wheel_busy:

@@ -275,14 +275,23 @@ class MainWindow(QMainWindow):
         center_l.addLayout(hw_row)
 
         gesture_row = QHBoxLayout()
-        btn_pinch_in = QPushButton("Pinch + (Zoom In)")
-        btn_pinch_out = QPushButton("Pinch - (Zoom Out)")
-        btn_rot_ccw = QPushButton("Xoay Trái ⟲")
-        btn_rot_cw = QPushButton("Xoay Phải ⟳")
-        btn_pinch_in.setToolTip("Zoom In 2 ngón (hoặc giữ Ctrl + Cuộn chuột)")
-        btn_pinch_out.setToolTip("Zoom Out 2 ngón (hoặc giữ Ctrl + Cuộn chuột)")
-        btn_rot_ccw.setToolTip("Xoay 2 ngón ngược chiều (hoặc giữ Alt + Cuộn chuột)")
-        btn_rot_cw.setToolTip("Xoay 2 ngón cùng chiều (hoặc giữ Alt + Cuộn chuột)")
+        for label, direction in [("Vuốt ←", "left"), ("Vuốt →", "right"), ("Vuốt ↑", "up"), ("Vuốt ↓", "down")]:
+            b = QPushButton(label)
+            b.clicked.connect(lambda _=False, d=direction: self.trigger_active_swipe(d))
+            gesture_row.addWidget(b)
+        btn_lp = QPushButton("Long Press")
+        btn_lp.setToolTip("Nhấn giữ tại vị trí vừa chạm gần nhất (800ms)")
+        btn_lp.clicked.connect(self.trigger_active_long_press)
+        gesture_row.addWidget(btn_lp)
+
+        btn_pinch_in = QPushButton("Pinch+")
+        btn_pinch_out = QPushButton("Pinch-")
+        btn_rot_ccw = QPushButton("Xoay ⟲")
+        btn_rot_cw = QPushButton("Xoay ⟳")
+        btn_pinch_in.setToolTip("Zoom In 2 ngón (Ctrl + Cuộn chuột)")
+        btn_pinch_out.setToolTip("Zoom Out 2 ngón (Ctrl + Cuộn chuột)")
+        btn_rot_ccw.setToolTip("Xoay 2 ngón ngược chiều (Alt + Cuộn chuột)")
+        btn_rot_cw.setToolTip("Xoay 2 ngón cùng chiều (Alt + Cuộn chuột)")
         btn_pinch_in.clicked.connect(lambda: self.trigger_active_pinch(True))
         btn_pinch_out.clicked.connect(lambda: self.trigger_active_pinch(False))
         btn_rot_ccw.clicked.connect(lambda: self.trigger_active_rotate(False))
@@ -441,6 +450,7 @@ class MainWindow(QMainWindow):
         sw = ScreenWidget(device_key=key, title=client.display_name)
         sw.touch_event.connect(self.dispatch_touch_event)
         sw.multi_touch_event.connect(self.dispatch_multi_touch_event)
+        sw.gesture_cmd.connect(self.dispatch_gesture_cmd)
         sw.key_action.connect(self.dispatch_key_action)
         sw.text_typed.connect(self.dispatch_text_input)
         sw.selected.connect(self.select_device)
@@ -629,6 +639,20 @@ class MainWindow(QMainWindow):
     def dispatch_multi_touch_event(self, source_key: str, fingers: list) -> None:
         for c in self._target_clients(source_key):
             c.send_multi_touch(fingers)
+
+    def dispatch_gesture_cmd(self, source_key: str, gesture_dict: dict) -> None:
+        for c in self._target_clients(source_key):
+            c.send_gesture(gesture_dict)
+
+    def trigger_active_swipe(self, direction: str) -> None:
+        sw = self.screen_widgets.get(self.active_device_key)
+        if sw:
+            sw.trigger_swipe(direction)
+
+    def trigger_active_long_press(self) -> None:
+        sw = self.screen_widgets.get(self.active_device_key)
+        if sw:
+            sw.trigger_long_press()
 
     def trigger_active_pinch(self, zoom_in: bool) -> None:
         sw = self.screen_widgets.get(self.active_device_key)

@@ -16,6 +16,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.device_client import IOSDeviceClient, VideoUploadJob
 from core.protocol import TouchAction
+from core.touch_sim import TouchSimulator
 from tools.mock_ios_device import MockIOSServer
 
 
@@ -85,6 +86,12 @@ def run_tests() -> None:
     client.send_clipboard("pc_clip_123")
     client.send_multi_touch([(1, TouchAction.DOWN, 0.4, 0.4), (2, TouchAction.DOWN, 0.6, 0.6)])
     client.send_multi_touch([(1, TouchAction.UP, 0.3, 0.3), (2, TouchAction.UP, 0.7, 0.7)])
+    sim = TouchSimulator(client)
+    sim.tap(0.5, 0.5)
+    sim.long_press(0.5, 0.5)
+    sim.swipe_direction("left")
+    sim.pinch(zoom_in=True)
+    sim.rotate(angle_deg=45.0)
 
     # Enqueue 3 videos (batch multi-video push)
     for idx, p in enumerate(tmp_files, start=1):
@@ -115,6 +122,8 @@ def run_tests() -> None:
     assert len(server.received_videos) == 3, f"Expected 3 received videos, got {len(server.received_videos)}"
     assert len(server.touch_log) == 7, f"Expected 7 touch events (3 single + 4 multi), got {server.touch_log}"
     assert "home" in server.key_log, f"Expected 'home' key action, got {server.key_log}"
+    for g in ("tap", "long_press", "swipe", "pinch", "rotate"):
+        assert f"gesture:{g}" in server.key_log, f"Missing gesture:{g} in {server.key_log}"
     assert ("hello phoneview", True) in server.text_log, f"Expected text input, got {server.text_log}"
     assert events["clip"] == "pc_clip_123_ios", f"Expected clipboard sync, got {events['clip']}"
 

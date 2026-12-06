@@ -65,9 +65,16 @@ static dispatch_queue_t gSBHidQueue = nil;
 static volatile uint64_t gSBSenderID = 0;
 static volatile uint64_t gSBTouchCount = 0;
 static CFAbsoluteTime gSBLastDownTime = 0;
-static BOOL gSBActiveFinger = NO;
-static float gSBLastX = 0.5f;
-static float gSBLastY = 0.5f;
+
+#define PV_MAX_FINGERS 6
+typedef struct {
+    BOOL active;
+    uint8_t lastAction;
+    float x;
+    float y;
+} PVActiveFingerState;
+
+static PVActiveFingerState gActiveFingers[PV_MAX_FINGERS];
 
 static void pv_sb_hidMonitorCallback(void *target, void *refcon, SBIOHIDServiceRef service, SBIOHIDEventRef event) {
     if (!event || !fn_sb_IOHIDEventGetType || !fn_sb_IOHIDEventGetSenderID) return;
@@ -110,6 +117,7 @@ static void pv_sb_discoverDigitizerSenderID(void) {
 static void pv_sb_initHID(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        memset(gActiveFingers, 0, sizeof(gActiveFingers));
         gSBHidQueue = dispatch_queue_create("com.phoneview.sb.hid", DISPATCH_QUEUE_SERIAL);
         void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
         if (iokit) {
@@ -160,17 +168,30 @@ typedef struct {
     float y;
 } PVFingerEntry;
 
+static void pv_sb_appendFingerChild(SBIOHIDEventRef parent, uint64_t ts, uint32_t fingerIdx, uint8_t act, double x, double y) {
+    Boolean isTouch = (act == PVTouchDown || act == PVTouchMove);
+    // Exact Touch.xm child event masks: DOWN=3 (Range|Touch), MOVE=4 (Position), UP=2 (Touch)
+    uint32_t childMask = (act == PVTouchDown) ? 3 : ((act == PVTouchMove) ? 4 : 2);
+    SBIOHIDEventRef child = fn_sb_IOHIDEventCreateDigitizerFingerEvent(
+        kCFAllocatorDefault, ts, fingerIdx, 3, childMask,
+        fmax(0.0, fmin(1.0, x)), fmax(0.0, fmin(1.0, y)),
+        0.0, 0.0, 0.0, isTouch, isTouch, 0
+    );
+    if (child) {
+        if (fn_sb_IOHIDEventSetFloatValue) {
+            fn_sb_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, 0.04);
+            fn_sb_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, 0.04);
+        }
+        if (fn_sb_IOHIDEventAppendEvent) {
+            fn_sb_IOHIDEventAppendEvent(parent, child, 0);
+        }
+        CFRelease(child);
+    }
+}
+
 static void pv_sb_dispatchMultiDigitizer(const PVFingerEntry *entries, uint8_t count) {
     if (!entries || count == 0) return;
     uint64_t ts = mach_absolute_time();
-
-    Boolean anyTouching = false;
-    for (uint8_t i = 0; i < count; i++) {
-        if (entries[i].action == PVTouchDown || entries[i].action == PVTouchMove) {
-            anyTouching = true;
-            break;
-        }
-    }
 
     SBIOHIDEventRef parent = fn_sb_IOHIDEventCreateDigitizerEvent(
         kCFAllocatorDefault, ts, 3 /* Hand */, 99, 1, 0, 0,
@@ -183,27 +204,33 @@ static void pv_sb_dispatchMultiDigitizer(const PVFingerEntry *entries, uint8_t c
         fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0019 /* DigitizerIsDisplayIntegrated */, 1);
     }
 
+    BOOL included[PV_MAX_FINGERS];
+    memset(included, 0, sizeof(included));
+
     for (uint8_t i = 0; i < count; i++) {
+        uint8_t rawFid = entries[i].fingerId;
+        uint32_t idx = (rawFid == 0) ? (uint32_t)(i + 1) : (uint32_t)rawFid;
+        if (idx >= PV_MAX_FINGERS) idx = PV_MAX_FINGERS - 1;
         uint8_t act = entries[i].action;
-        Boolean isTouch = (act == PVTouchDown || act == PVTouchMove);
-        uint32_t childMask = (act == PVTouchDown) ? 3 : ((act == PVTouchMove) ? 4 : 3);
-        uint32_t fingerIdx = (entries[i].fingerId == 0) ? (uint32_t)(i + 1) : (uint32_t)entries[i].fingerId;
         double fx = fmax(0.0, fmin(1.0, (double)entries[i].x));
         double fy = fmax(0.0, fmin(1.0, (double)entries[i].y));
 
-        SBIOHIDEventRef child = fn_sb_IOHIDEventCreateDigitizerFingerEvent(
-            kCFAllocatorDefault, ts, fingerIdx, 3, childMask,
-            fx, fy, 0.0, 0.0, 0.0, isTouch, isTouch, 0
-        );
-        if (child) {
-            if (fn_sb_IOHIDEventSetFloatValue) {
-                fn_sb_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, 0.04);
-                fn_sb_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, 0.04);
+        pv_sb_appendFingerChild(parent, ts, idx, act, fx, fy);
+        gActiveFingers[idx].active = (act == PVTouchDown || act == PVTouchMove);
+        gActiveFingers[idx].lastAction = act;
+        gActiveFingers[idx].x = (float)fx;
+        gActiveFingers[idx].y = (float)fy;
+        included[idx] = YES;
+    }
+
+    // Include any other held fingers so simultaneous multi-touch chords stay alive
+    Boolean anyTouching = false;
+    for (uint32_t idx = 1; idx < PV_MAX_FINGERS; idx++) {
+        if (gActiveFingers[idx].active) {
+            anyTouching = true;
+            if (!included[idx]) {
+                pv_sb_appendFingerChild(parent, ts, idx, PVTouchMove, gActiveFingers[idx].x, gActiveFingers[idx].y);
             }
-            if (fn_sb_IOHIDEventAppendEvent) {
-                fn_sb_IOHIDEventAppendEvent(parent, child, 0);
-            }
-            CFRelease(child);
         }
     }
 
@@ -223,9 +250,46 @@ static void pv_sb_dispatchMultiDigitizer(const PVFingerEntry *entries, uint8_t c
     CFRelease(parent);
 }
 
-static void pv_sb_dispatchDigitizer(PVTouchAction action, double x, double y, uint8_t fingerId) {
-    PVFingerEntry entry = { fingerId, (uint8_t)action, (float)x, (float)y };
-    pv_sb_dispatchMultiDigitizer(&entry, 1);
+static void pv_sb_injectTouch(PVTouchAction action, float normX, float normY, uint8_t fingerId) {
+    pv_sb_initHID();
+    if (!gSBHidClient || !fn_sb_IOHIDEventCreateDigitizerEvent || !fn_sb_IOHIDEventCreateDigitizerFingerEvent || !fn_sb_IOHIDEventSystemClientDispatchEvent) {
+        return;
+    }
+
+    gSBTouchCount++;
+    double x = fmax(0.0, fmin(1.0, (double)normX));
+    double y = fmax(0.0, fmin(1.0, (double)normY));
+    uint8_t fid = (fingerId == 0 || fingerId >= PV_MAX_FINGERS) ? 1 : fingerId;
+
+    dispatch_async(gSBHidQueue, ^{
+        if (action == PVTouchDown) {
+            if (gActiveFingers[fid].active) {
+                PVFingerEntry lift = { fid, PVTouchUp, gActiveFingers[fid].x, gActiveFingers[fid].y };
+                pv_sb_dispatchMultiDigitizer(&lift, 1);
+                usleep(12000);
+            }
+            gSBLastDownTime = CFAbsoluteTimeGetCurrent();
+            PVFingerEntry down = { fid, PVTouchDown, (float)x, (float)y };
+            pv_sb_dispatchMultiDigitizer(&down, 1);
+        } else if (action == PVTouchMove) {
+            uint8_t act = gActiveFingers[fid].active ? PVTouchMove : PVTouchDown;
+            if (act == PVTouchDown) {
+                gSBLastDownTime = CFAbsoluteTimeGetCurrent();
+            }
+            PVFingerEntry mv = { fid, act, (float)x, (float)y };
+            pv_sb_dispatchMultiDigitizer(&mv, 1);
+        } else {
+            if (!gActiveFingers[fid].active && action != PVTouchCancel) {
+                return;
+            }
+            CFAbsoluteTime elapsed = CFAbsoluteTimeGetCurrent() - gSBLastDownTime;
+            if (elapsed >= 0.0 && elapsed < 0.045) {
+                usleep((useconds_t)((0.045 - elapsed) * 1000000.0));
+            }
+            PVFingerEntry up = { fid, PVTouchUp, (float)x, (float)y };
+            pv_sb_dispatchMultiDigitizer(&up, 1);
+        }
+    });
 }
 
 static void pv_sb_injectMultiTouch(const PVFingerEntry *entries, uint8_t count) {
@@ -241,47 +305,116 @@ static void pv_sb_injectMultiTouch(const PVFingerEntry *entries, uint8_t count) 
     });
 }
 
-static void pv_sb_injectTouch(PVTouchAction action, float normX, float normY, uint8_t fingerId) {
+static void pv_sb_executeGesture(NSDictionary *cmd) {
     pv_sb_initHID();
     if (!gSBHidClient || !fn_sb_IOHIDEventCreateDigitizerEvent || !fn_sb_IOHIDEventCreateDigitizerFingerEvent || !fn_sb_IOHIDEventSystemClientDispatchEvent) {
         return;
     }
+    NSString *kind = cmd[@"gesture"];
+    if (![kind isKindOfClass:[NSString class]]) return;
 
     gSBTouchCount++;
-    double x = fmax(0.0, fmin(1.0, (double)normX));
-    double y = fmax(0.0, fmin(1.0, (double)normY));
-
+    NSDictionary *params = [cmd copy];
     dispatch_async(gSBHidQueue, ^{
-        if (action == PVTouchDown) {
-            if (gSBActiveFinger) {
-                pv_sb_dispatchDigitizer(PVTouchUp, gSBLastX, gSBLastY, fingerId);
-                usleep(12000);
+        // Release any stuck fingers cleanly before running a scripted gesture
+        for (uint32_t i = 1; i < PV_MAX_FINGERS; i++) {
+            if (gActiveFingers[i].active) {
+                PVFingerEntry lift = { (uint8_t)i, PVTouchUp, gActiveFingers[i].x, gActiveFingers[i].y };
+                pv_sb_dispatchMultiDigitizer(&lift, 1);
             }
-            gSBActiveFinger = YES;
-            gSBLastX = (float)x;
-            gSBLastY = (float)y;
-            gSBLastDownTime = CFAbsoluteTimeGetCurrent();
-            pv_sb_dispatchDigitizer(PVTouchDown, x, y, fingerId);
-        } else if (action == PVTouchMove) {
-            if (!gSBActiveFinger) {
-                gSBActiveFinger = YES;
-                gSBLastDownTime = CFAbsoluteTimeGetCurrent();
-                pv_sb_dispatchDigitizer(PVTouchDown, x, y, fingerId);
-            } else {
-                gSBLastX = (float)x;
-                gSBLastY = (float)y;
-                pv_sb_dispatchDigitizer(PVTouchMove, x, y, fingerId);
+        }
+
+        if ([kind isEqualToString:@"tap"]) {
+            float x = [params[@"x"] floatValue];
+            float y = [params[@"y"] floatValue];
+            NSInteger dur = MAX(45, MIN(500, params[@"duration_ms"] ? [params[@"duration_ms"] integerValue] : 60));
+            PVFingerEntry d = { 1, PVTouchDown, x, y };
+            PVFingerEntry u = { 1, PVTouchUp, x, y };
+            pv_sb_dispatchMultiDigitizer(&d, 1);
+            usleep((useconds_t)(dur * 1000));
+            pv_sb_dispatchMultiDigitizer(&u, 1);
+        } else if ([kind isEqualToString:@"long_press"]) {
+            float x = [params[@"x"] floatValue];
+            float y = [params[@"y"] floatValue];
+            NSInteger dur = MAX(300, MIN(5000, params[@"duration_ms"] ? [params[@"duration_ms"] integerValue] : 800));
+            PVFingerEntry d = { 1, PVTouchDown, x, y };
+            PVFingerEntry u = { 1, PVTouchUp, x, y };
+            pv_sb_dispatchMultiDigitizer(&d, 1);
+            usleep((useconds_t)(dur * 1000));
+            pv_sb_dispatchMultiDigitizer(&u, 1);
+        } else if ([kind isEqualToString:@"swipe"]) {
+            float x1 = [params[@"x1"] floatValue], y1 = [params[@"y1"] floatValue];
+            float x2 = [params[@"x2"] floatValue], y2 = [params[@"y2"] floatValue];
+            NSInteger dur = MAX(80, MIN(3000, params[@"duration_ms"] ? [params[@"duration_ms"] integerValue] : 280));
+            int steps = MAX(8, (int)(dur / 16));
+            PVFingerEntry d = { 1, PVTouchDown, x1, y1 };
+            pv_sb_dispatchMultiDigitizer(&d, 1);
+            for (int i = 1; i <= steps; i++) {
+                usleep(16000);
+                double t = (double)i / (double)steps;
+                double ease = sin(t * M_PI_2);
+                PVFingerEntry m = { 1, PVTouchMove, (float)(x1 + (x2 - x1) * ease), (float)(y1 + (y2 - y1) * ease) };
+                pv_sb_dispatchMultiDigitizer(&m, 1);
             }
-        } else {
-            if (!gSBActiveFinger && action != PVTouchCancel) {
-                return;
+            usleep(12000);
+            PVFingerEntry u = { 1, PVTouchUp, x2, y2 };
+            pv_sb_dispatchMultiDigitizer(&u, 1);
+        } else if ([kind isEqualToString:@"pinch"]) {
+            double cx = params[@"cx"] ? [params[@"cx"] doubleValue] : 0.5;
+            double cy = params[@"cy"] ? [params[@"cy"] doubleValue] : 0.5;
+            double r0 = params[@"r0"] ? [params[@"r0"] doubleValue] : 0.05;
+            double r1 = params[@"r1"] ? [params[@"r1"] doubleValue] : 0.22;
+            NSInteger dur = MAX(120, MIN(2500, params[@"duration_ms"] ? [params[@"duration_ms"] integerValue] : 320));
+            int steps = MAX(10, (int)(dur / 16));
+            double ang = 0.78;
+            for (int i = 0; i <= steps; i++) {
+                double t = (double)i / (double)steps;
+                double r = r0 + (r1 - r0) * t;
+                double dx = r * cos(ang);
+                double dy = r * sin(ang) * 0.65;
+                uint8_t act = (i == 0) ? PVTouchDown : PVTouchMove;
+                PVFingerEntry pair[2] = {
+                    { 1, act, (float)(cx - dx), (float)(cy - dy) },
+                    { 2, act, (float)(cx + dx), (float)(cy + dy) }
+                };
+                pv_sb_dispatchMultiDigitizer(pair, 2);
+                usleep(16000);
             }
-            CFAbsoluteTime elapsed = CFAbsoluteTimeGetCurrent() - gSBLastDownTime;
-            if (elapsed >= 0.0 && elapsed < 0.045) {
-                usleep((useconds_t)((0.045 - elapsed) * 1000000.0));
+            double dx = r1 * cos(ang), dy = r1 * sin(ang) * 0.65;
+            PVFingerEntry upPair[2] = {
+                { 1, PVTouchUp, (float)(cx - dx), (float)(cy - dy) },
+                { 2, PVTouchUp, (float)(cx + dx), (float)(cy + dy) }
+            };
+            pv_sb_dispatchMultiDigitizer(upPair, 2);
+        } else if ([kind isEqualToString:@"rotate"]) {
+            double cx = params[@"cx"] ? [params[@"cx"] doubleValue] : 0.5;
+            double cy = params[@"cy"] ? [params[@"cy"] doubleValue] : 0.5;
+            double r = params[@"radius"] ? [params[@"radius"] doubleValue] : 0.16;
+            double angleDeg = params[@"angle_deg"] ? [params[@"angle_deg"] doubleValue] : 45.0;
+            NSInteger dur = MAX(120, MIN(2500, params[@"duration_ms"] ? [params[@"duration_ms"] integerValue] : 350));
+            int steps = MAX(10, (int)(dur / 16));
+            double a0 = 0.4;
+            double deltaRad = angleDeg * M_PI / 180.0;
+            for (int i = 0; i <= steps; i++) {
+                double t = (double)i / (double)steps;
+                double a = a0 + deltaRad * t;
+                double dx = r * cos(a);
+                double dy = r * sin(a) * 0.65;
+                uint8_t act = (i == 0) ? PVTouchDown : PVTouchMove;
+                PVFingerEntry pair[2] = {
+                    { 1, act, (float)(cx - dx), (float)(cy - dy) },
+                    { 2, act, (float)(cx + dx), (float)(cy + dy) }
+                };
+                pv_sb_dispatchMultiDigitizer(pair, 2);
+                usleep(16000);
             }
-            gSBActiveFinger = NO;
-            pv_sb_dispatchDigitizer(PVTouchUp, x, y, fingerId);
+            double aEnd = a0 + deltaRad;
+            double dx = r * cos(aEnd), dy = r * sin(aEnd) * 0.65;
+            PVFingerEntry upPair[2] = {
+                { 1, PVTouchUp, (float)(cx - dx), (float)(cy - dy) },
+                { 2, PVTouchUp, (float)(cx + dx), (float)(cy + dy) }
+            };
+            pv_sb_dispatchMultiDigitizer(upPair, 2);
         }
     });
 }
@@ -384,6 +517,8 @@ static void pv_handleBridgeClient(int cfd) {
                     pv_handleSpringBoardKeyAction(d[@"action"]);
                 } else if ([type isEqualToString:@"text"]) {
                     pv_handleTextInput(d[@"text"], [d[@"submit"] boolValue]);
+                } else if ([type isEqualToString:@"gesture"]) {
+                    pv_sb_executeGesture(d);
                 }
             }
         } else if (op == 0x03) {
@@ -397,7 +532,7 @@ static void pv_handleBridgeClient(int cfd) {
             pv_sb_injectTouch(action, nx, ny, fingerId);
         } else if (op == 0x04) {
             pv_sb_initHID();
-            NSString *diag = [NSString stringWithFormat:@"sb=1.0.13 hid=%d sid=0x%llx bks=%d cnt=%llu",
+            NSString *diag = [NSString stringWithFormat:@"sb=1.0.14 hid=%d sid=0x%llx bks=%d cnt=%llu",
                               gSBHidClient ? 1 : 0, (unsigned long long)gSBSenderID,
                               fn_sb_BKSHIDEventSetDigitizerInfo ? 1 : 0, (unsigned long long)gSBTouchCount];
             NSData *d = [diag dataUsingEncoding:NSUTF8StringEncoding];

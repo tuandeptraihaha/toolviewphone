@@ -151,6 +151,13 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
     [self sendSBBridgePacket:pkt.bytes length:pkt.length];
 }
 
+- (void)performGesture:(NSDictionary *)gestureDict {
+    if (!gestureDict) return;
+    NSMutableDictionary *cmd = [gestureDict mutableCopy];
+    cmd[@"type"] = @"gesture";
+    [self sendSpringBoardCommand:cmd];
+}
+
 - (void)dispatchEvent:(PVIOHIDEventRef)eventRef action:(PVTouchAction)action isTouchEvent:(BOOL)isTouchEvent {
     if (!_hidClient || !eventRef || !fn_IOHIDEventSystemClientDispatchEvent) return;
     CFRetain(eventRef);
