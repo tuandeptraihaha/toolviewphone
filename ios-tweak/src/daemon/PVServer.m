@@ -255,6 +255,10 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
 
     // Send HELLO_INFO immediately
     [session sendPacket:PVEncodeJSONPacket(PVMsgHelloInfo, [self deviceHelloInfo])];
+    NSString *sbDiag = [_injector querySpringBoardDiagnostic];
+    if (sbDiag.length > 0) {
+        [session sendPacket:PVEncodeJSONPacket(PVMsgStatusLog, @{ @"message": sbDiag })];
+    }
     NSString *curClip = [_clipboard currentText];
     if (curClip.length > 0) {
         [session sendPacket:PVEncodeJSONPacket(PVMsgClipboardSync, @{ @"text": curClip })];

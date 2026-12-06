@@ -260,6 +260,45 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
     return ok;
 }
 
+- (NSString *)querySpringBoardDiagnostic {
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) return @"sb=sock_err";
+    struct timeval tv = { .tv_sec = 0, .tv_usec = 300000 };
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(PV_SB_BRIDGE_PORT);
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(sock);
+        return @"sb=offline";
+    }
+    uint8_t op = 0x04;
+    if (!PVSendAll(sock, &op, 1)) {
+        close(sock);
+        return @"sb=send_err";
+    }
+    uint32_t netLen = 0;
+    if (!PVRecvAll(sock, &netLen, 4)) {
+        close(sock);
+        return @"sb=old_tweak(need_respring)";
+    }
+    uint32_t len = ntohl(netLen);
+    if (len == 0 || len > 1024) {
+        close(sock);
+        return @"sb=bad_len";
+    }
+    NSMutableData *buf = [NSMutableData dataWithLength:len];
+    if (!PVRecvAll(sock, buf.mutableBytes, len)) {
+        close(sock);
+        return @"sb=recv_err";
+    }
+    close(sock);
+    return [[NSString alloc] initWithData:buf encoding:NSUTF8StringEncoding] ?: @"sb=ok";
+}
+
 - (void)performKeyAction:(NSString *)action {
     if (!action.length) return;
     [self sendSpringBoardCommand:@{ @"type": @"key", @"action": action }];

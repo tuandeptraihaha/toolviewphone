@@ -1,37 +1,47 @@
 #!/bin/sh
 set -e
 
-if [ -d "/var/jb" ] && [ -f "/var/jb/Library/LaunchDaemons/com.phoneview.daemon.plist" ]; then
-    PLIST="/var/jb/Library/LaunchDaemons/com.phoneview.daemon.plist"
-    APP_PATH="/var/jb/Applications/PhoneView.app"
-    UICACHE="/var/jb/usr/bin/uicache"
-    SBRELOAD="/var/jb/usr/bin/sbreload"
-else
-    PLIST="/Library/LaunchDaemons/com.phoneview.daemon.plist"
-    APP_PATH="/Applications/PhoneView.app"
-    UICACHE="/usr/bin/uicache"
-    SBRELOAD="/usr/bin/sbreload"
+export PATH="/var/jb/usr/bin:/var/jb/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+PLIST=""
+for cand in \
+    "/var/jb/Library/LaunchDaemons/com.phoneview.daemon.plist" \
+    "/Library/LaunchDaemons/com.phoneview.daemon.plist" \
+    /var/containers/Bundle/Application/.jbroot-*/Library/LaunchDaemons/com.phoneview.daemon.plist \
+    /private/preboot/*/jb-*/procursus/Library/LaunchDaemons/com.phoneview.daemon.plist
+do
+    if [ -f "$cand" ]; then
+        PLIST="$cand"
+        break
+    fi
+done
+
+if [ -n "$PLIST" ]; then
+    chown root:wheel "$PLIST" 2>/dev/null || true
+    chmod 0644 "$PLIST" 2>/dev/null || true
+    launchctl bootout system "$PLIST" 2>/dev/null || true
+    launchctl unload "$PLIST" 2>/dev/null || true
 fi
 
-chown root:wheel "$PLIST" 2>/dev/null || true
-chmod 0644 "$PLIST" 2>/dev/null || true
-
-launchctl bootout system "$PLIST" 2>/dev/null || true
-launchctl unload "$PLIST" 2>/dev/null || true
 killall -9 phoneviewd 2>/dev/null || true
 sleep 1
 
-launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load -w "$PLIST" 2>/dev/null || true
-
-if [ -x "$UICACHE" ] && [ -d "$APP_PATH" ]; then
-    "$UICACHE" -p "$APP_PATH" 2>/dev/null || true
+if [ -n "$PLIST" ]; then
+    launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load -w "$PLIST" 2>/dev/null || true
 fi
 
-# Reload SpringBoard after dpkg finishes so PhoneViewSB.dylib updates take effect
+if command -v uicache >/dev/null 2>&1; then
+    for app in /var/jb/Applications/PhoneView.app /Applications/PhoneView.app /var/containers/Bundle/Application/.jbroot-*/Applications/PhoneView.app; do
+        if [ -d "$app" ]; then
+            uicache -p "$app" 2>/dev/null || true
+        fi
+    done
+fi
+
 (
     sleep 1
-    if [ -x "$SBRELOAD" ]; then
-        "$SBRELOAD" >/dev/null 2>&1 || true
+    if command -v sbreload >/dev/null 2>&1; then
+        sbreload >/dev/null 2>&1 || true
     else
         killall -9 SpringBoard >/dev/null 2>&1 || true
     fi

@@ -17,6 +17,9 @@ typedef CFTypeRef SBIOHIDEventRef;
 typedef CFTypeRef SBIOHIDServiceRef;
 
 typedef SBIOHIDClientRef (*SB_IOHIDEventSystemClientCreate)(CFAllocatorRef allocator);
+typedef void (*SB_IOHIDEventSystemClientSetMatching)(SBIOHIDClientRef client, CFDictionaryRef match);
+typedef CFArrayRef (*SB_IOHIDEventSystemClientCopyServices)(SBIOHIDClientRef client);
+typedef CFTypeRef (*SB_IOHIDServiceClientGetRegistryID)(SBIOHIDServiceRef service);
 typedef SBIOHIDEventRef (*SB_IOHIDEventCreateDigitizerEvent)(
     CFAllocatorRef allocator, uint64_t timeStamp, uint32_t transducerType,
     uint32_t index, uint32_t identity, uint32_t eventMask, uint32_t buttonMask,
@@ -40,6 +43,9 @@ typedef void (*SB_BKSHIDEventSetDigitizerInfo)(
     uint8_t isSystemGestureChange, CFStringRef displayUUID, double initialTouchTS, float maxForce);
 
 static SB_IOHIDEventSystemClientCreate fn_sb_IOHIDEventSystemClientCreate = NULL;
+static SB_IOHIDEventSystemClientSetMatching fn_sb_IOHIDEventSystemClientSetMatching = NULL;
+static SB_IOHIDEventSystemClientCopyServices fn_sb_IOHIDEventSystemClientCopyServices = NULL;
+static SB_IOHIDServiceClientGetRegistryID fn_sb_IOHIDServiceClientGetRegistryID = NULL;
 static SB_IOHIDEventCreateDigitizerEvent fn_sb_IOHIDEventCreateDigitizerEvent = NULL;
 static SB_IOHIDEventCreateDigitizerFingerEvent fn_sb_IOHIDEventCreateDigitizerFingerEvent = NULL;
 static SB_IOHIDEventAppendEvent fn_sb_IOHIDEventAppendEvent = NULL;
@@ -57,6 +63,7 @@ static SBIOHIDClientRef gSBHidClient = NULL;
 static SBIOHIDClientRef gSBMonitorClient = NULL;
 static dispatch_queue_t gSBHidQueue = nil;
 static volatile uint64_t gSBSenderID = 0;
+static volatile uint64_t gSBTouchCount = 0;
 static CFAbsoluteTime gSBLastDownTime = 0;
 
 static void pv_sb_hidMonitorCallback(void *target, void *refcon, SBIOHIDServiceRef service, SBIOHIDEventRef event) {
@@ -69,6 +76,34 @@ static void pv_sb_hidMonitorCallback(void *target, void *refcon, SBIOHIDServiceR
     }
 }
 
+static void pv_sb_discoverDigitizerSenderID(void) {
+    if (!fn_sb_IOHIDEventSystemClientCreate || !fn_sb_IOHIDEventSystemClientSetMatching ||
+        !fn_sb_IOHIDEventSystemClientCopyServices || !fn_sb_IOHIDServiceClientGetRegistryID) {
+        return;
+    }
+    SBIOHIDClientRef queryClient = fn_sb_IOHIDEventSystemClientCreate(kCFAllocatorDefault);
+    if (!queryClient) return;
+    NSDictionary *match = @{ @"PrimaryUsagePage": @(0x0D), @"PrimaryUsage": @(0x04) };
+    fn_sb_IOHIDEventSystemClientSetMatching(queryClient, (__bridge CFDictionaryRef)match);
+    CFArrayRef services = fn_sb_IOHIDEventSystemClientCopyServices(queryClient);
+    if (services) {
+        CFIndex cnt = CFArrayGetCount(services);
+        for (CFIndex i = 0; i < cnt; i++) {
+            SBIOHIDServiceRef svc = CFArrayGetValueAtIndex(services, i);
+            CFTypeRef regId = fn_sb_IOHIDServiceClientGetRegistryID(svc);
+            if (regId && CFGetTypeID(regId) == CFNumberGetTypeID()) {
+                uint64_t val = [(__bridge NSNumber *)regId unsignedLongLongValue];
+                if (val != 0) {
+                    gSBSenderID = val;
+                    break;
+                }
+            }
+        }
+        CFRelease(services);
+    }
+    CFRelease(queryClient);
+}
+
 static void pv_sb_initHID(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -76,6 +111,9 @@ static void pv_sb_initHID(void) {
         void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
         if (iokit) {
             fn_sb_IOHIDEventSystemClientCreate = (SB_IOHIDEventSystemClientCreate)dlsym(iokit, "IOHIDEventSystemClientCreate");
+            fn_sb_IOHIDEventSystemClientSetMatching = (SB_IOHIDEventSystemClientSetMatching)dlsym(iokit, "IOHIDEventSystemClientSetMatching");
+            fn_sb_IOHIDEventSystemClientCopyServices = (SB_IOHIDEventSystemClientCopyServices)dlsym(iokit, "IOHIDEventSystemClientCopyServices");
+            fn_sb_IOHIDServiceClientGetRegistryID = (SB_IOHIDServiceClientGetRegistryID)dlsym(iokit, "IOHIDServiceClientGetRegistryID");
             fn_sb_IOHIDEventCreateDigitizerEvent = (SB_IOHIDEventCreateDigitizerEvent)dlsym(iokit, "IOHIDEventCreateDigitizerEvent");
             fn_sb_IOHIDEventCreateDigitizerFingerEvent = (SB_IOHIDEventCreateDigitizerFingerEvent)dlsym(iokit, "IOHIDEventCreateDigitizerFingerEvent");
             fn_sb_IOHIDEventAppendEvent = (SB_IOHIDEventAppendEvent)dlsym(iokit, "IOHIDEventAppendEvent");
@@ -95,10 +133,14 @@ static void pv_sb_initHID(void) {
 
         if (fn_sb_IOHIDEventSystemClientCreate) {
             gSBHidClient = fn_sb_IOHIDEventSystemClientCreate(kCFAllocatorDefault);
+            pv_sb_discoverDigitizerSenderID();
             if (fn_sb_IOHIDEventSystemClientScheduleWithRunLoop && fn_sb_IOHIDEventSystemClientRegisterEventCallback) {
                 gSBMonitorClient = fn_sb_IOHIDEventSystemClientCreate(kCFAllocatorDefault);
                 if (gSBMonitorClient) {
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        if (gSBSenderID == 0) {
+                            pv_sb_discoverDigitizerSenderID();
+                        }
                         fn_sb_IOHIDEventSystemClientScheduleWithRunLoop(gSBMonitorClient, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
                         fn_sb_IOHIDEventSystemClientRegisterEventCallback(gSBMonitorClient, (void *)pv_sb_hidMonitorCallback, NULL, NULL);
                     });
@@ -114,16 +156,18 @@ static void pv_sb_injectTouch(PVTouchAction action, float normX, float normY, ui
         return;
     }
 
+    gSBTouchCount++;
     double x = fmax(0.0, fmin(1.0, (double)normX));
     double y = fmax(0.0, fmin(1.0, (double)normY));
     uint64_t ts = mach_absolute_time();
 
     Boolean isTouch = (action == PVTouchDown || action == PVTouchMove);
-    uint32_t eventMask = (action == PVTouchMove) ? 0x04 /* Position */ : 0x03 /* Range | Touch */;
+    uint32_t childMask = (action == PVTouchDown) ? 3 : ((action == PVTouchMove) ? 4 : 2);
+    uint32_t parentMask = (action == PVTouchMove) ? 0x04 : 0x23;
 
     SBIOHIDEventRef parent = fn_sb_IOHIDEventCreateDigitizerEvent(
-        kCFAllocatorDefault, ts, 3 /* Hand */, 0, 0, eventMask, 0,
-        0.0, 0.0, 0.0, 0.0, 0.0, isTouch, isTouch, 0
+        kCFAllocatorDefault, ts, 3 /* Hand */, 99, 1, 0, 0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0
     );
     if (!parent) return;
 
@@ -134,21 +178,24 @@ static void pv_sb_injectTouch(PVTouchAction action, float normX, float normY, ui
 
     uint32_t fingerIdx = (fingerId == 0) ? 1 : (uint32_t)fingerId;
     SBIOHIDEventRef child = fn_sb_IOHIDEventCreateDigitizerFingerEvent(
-        kCFAllocatorDefault, ts, fingerIdx, fingerIdx, eventMask,
-        x, y, 0.0, isTouch ? 1.0 : 0.0, 0.0, isTouch, isTouch, 0
+        kCFAllocatorDefault, ts, fingerIdx, 3, childMask,
+        x, y, 0.0, 0.0, 0.0, isTouch, isTouch, 0
     );
     if (child) {
-        if (fn_sb_IOHIDEventSetIntegerValue) {
-            fn_sb_IOHIDEventSetIntegerValue(child, 0xB0019, 1);
-        }
         if (fn_sb_IOHIDEventSetFloatValue) {
-            fn_sb_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, isTouch ? 5.0 : 0.0);
-            fn_sb_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, isTouch ? 5.0 : 0.0);
+            fn_sb_IOHIDEventSetFloatValue(child, 0xB0014 /* MajorRadius */, 0.04);
+            fn_sb_IOHIDEventSetFloatValue(child, 0xB0015 /* MinorRadius */, 0.04);
         }
         if (fn_sb_IOHIDEventAppendEvent) {
             fn_sb_IOHIDEventAppendEvent(parent, child, 0);
         }
         CFRelease(child);
+    }
+
+    if (fn_sb_IOHIDEventSetIntegerValue) {
+        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0007 /* DigitizerEventMask */, parentMask);
+        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0008 /* DigitizerRange */, isTouch ? 1 : 0);
+        fn_sb_IOHIDEventSetIntegerValue(parent, 0xB0009 /* DigitizerTouch */, isTouch ? 1 : 0);
     }
 
     CFRetain(parent);
@@ -282,6 +329,15 @@ static void pv_handleBridgeClient(int cfd) {
             memcpy(&ny, touchBuf + 5, 4);
             uint8_t fingerId = touchBuf[9];
             pv_sb_injectTouch(action, nx, ny, fingerId);
+        } else if (op == 0x04) {
+            pv_sb_initHID();
+            NSString *diag = [NSString stringWithFormat:@"sb=1.0.10 hid=%d sid=0x%llx bks=%d cnt=%llu",
+                              gSBHidClient ? 1 : 0, (unsigned long long)gSBSenderID,
+                              fn_sb_BKSHIDEventSetDigitizerInfo ? 1 : 0, (unsigned long long)gSBTouchCount];
+            NSData *d = [diag dataUsingEncoding:NSUTF8StringEncoding];
+            uint32_t netLen = htonl((uint32_t)d.length);
+            PVSendAll(cfd, &netLen, 4);
+            PVSendAll(cfd, d.bytes, d.length);
         } else {
             break;
         }
