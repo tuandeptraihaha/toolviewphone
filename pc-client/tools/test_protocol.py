@@ -34,7 +34,7 @@ def run_tests() -> None:
         port=port,
     )
 
-    events = {"connected": False, "frames": 0, "done": []}
+    events = {"connected": False, "frames": 0, "done": [], "clip": ""}
     done_ev = threading.Event()
 
     def on_connected(_k, info):
@@ -44,6 +44,9 @@ def run_tests() -> None:
         if len(jpeg) > 100 and w == 390 and h == 844:
             events["frames"] += 1
 
+    def on_clip(_k, txt):
+        events["clip"] = txt
+
     def on_video_finished(_k, job_id, success, msg):
         events["done"].append((job_id, success, msg))
         if len(events["done"]) == 3:
@@ -51,6 +54,7 @@ def run_tests() -> None:
 
     client.connected.connect(on_connected)
     client.frame_received.connect(on_frame)
+    client.clipboard_received.connect(on_clip)
     client.video_finished.connect(on_video_finished)
     client.start()
 
@@ -78,6 +82,7 @@ def run_tests() -> None:
     client.send_touch(TouchAction.UP, 0.50, 0.50)
     client.send_key_action("home")
     client.send_text("hello phoneview", submit=True)
+    client.send_clipboard("pc_clip_123")
 
     # Enqueue 3 videos (batch multi-video push)
     for idx, p in enumerate(tmp_files, start=1):
@@ -109,6 +114,7 @@ def run_tests() -> None:
     assert len(server.touch_log) == 3, f"Expected 3 touch events, got {server.touch_log}"
     assert "home" in server.key_log, f"Expected 'home' key action, got {server.key_log}"
     assert ("hello phoneview", True) in server.text_log, f"Expected text input, got {server.text_log}"
+    assert events["clip"] == "pc_clip_123_ios", f"Expected clipboard sync, got {events['clip']}"
 
     print("ALL TESTS PASSED:")
     print(f"  - HELLO_INFO received: {events['connected']}")

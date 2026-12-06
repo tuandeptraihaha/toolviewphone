@@ -177,6 +177,11 @@ class MockIOSServer:
                     )
             elif mtype == MsgType.PING:
                 send_pkt(encode_packet(MsgType.PONG, payload))
+            elif mtype == MsgType.CLIPBOARD_SYNC:
+                d = json.loads(payload.decode("utf-8"))
+                txt = d.get("text", "")
+                self.text_log.append(("clip:" + txt, False))
+                send_pkt(encode_json_packet(MsgType.CLIPBOARD_SYNC, {"text": txt + "_ios"}))
 
         active[0] = False
         try:

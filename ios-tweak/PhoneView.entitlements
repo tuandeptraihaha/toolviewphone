@@ -48,6 +48,12 @@
     <true/>
     <key>com.apple.Pasteboard.background-access</key>
     <true/>
+    <key>com.apple.Pasteboard.originating-bundle-id-query</key>
+    <true/>
+    <key>com.apple.Pasteboard.paste-unchecked</key>
+    <true/>
+    <key>com.apple.Pasteboard.trigger-janitor</key>
+    <true/>
     <key>com.apple.security.iokit-user-client-class</key>
     <array>
         <string>AGXCommandQueue</string>

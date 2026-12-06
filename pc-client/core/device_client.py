@@ -105,6 +105,7 @@ class IOSDeviceClient(QObject):
     video_progress = pyqtSignal(str, str, int, str)  # device_key, job_id, pct, status_text
     video_finished = pyqtSignal(str, str, bool, str)  # device_key, job_id, success, message
     log_message = pyqtSignal(str, str)
+    clipboard_received = pyqtSignal(str, str)  # device_key, text
 
     def __init__(
         self,
@@ -181,6 +182,9 @@ class IOSDeviceClient(QObject):
 
     def send_text(self, text: str, submit: bool = False) -> None:
         self._send_raw(encode_json_packet(MsgType.TEXT_INPUT, {"text": text, "submit": submit}))
+
+    def send_clipboard(self, text: str) -> None:
+        self._send_raw(encode_json_packet(MsgType.CLIPBOARD_SYNC, {"text": text}))
 
     def set_stream_config(self, fps: int, scale: float, quality: float) -> None:
         self._send_raw(
@@ -273,6 +277,15 @@ class IOSDeviceClient(QObject):
                         msg = str(d.get("message", ""))
                         if msg:
                             self.log_message.emit(self.device_key, msg)
+                    except Exception:
+                        pass
+
+                elif msg_type == MsgType.CLIPBOARD_SYNC:
+                    try:
+                        d = json.loads(payload.decode("utf-8"))
+                        txt = d.get("text")
+                        if isinstance(txt, str) and txt:
+                            self.clipboard_received.emit(self.device_key, txt)
                     except Exception:
                         pass
         except Exception as exc:

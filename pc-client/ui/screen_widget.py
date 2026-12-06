@@ -24,6 +24,10 @@ class ScreenWidget(QWidget):
         self._pixmap: Optional[QPixmap] = None
         self._frame_rect = QRect()
         self._dragging = False
+        self._drag_button: Optional[Qt.MouseButton] = None
+        self._press_pos = QPointF()
+        self._press_norm: Tuple[float, float] = (0.5, 0.5)
+        self._drag_moved = False
         self._last_norm: Tuple[float, float] = (0.5, 0.5)
         self._last_move_ts: float = 0.0
         self._ripple_pos: Optional[QPointF] = None
@@ -131,14 +135,31 @@ class ScreenWidget(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self.selected.emit(self.device_key)
-        if event.button() == Qt.MouseButton.RightButton:
-            self._show_context_menu(event.globalPosition().toPoint())
+        if not self.device_key:
             return
 
-        if event.button() == Qt.MouseButton.LeftButton and self.device_key:
+        if event.button() == Qt.MouseButton.RightButton:
             coords = self._map_to_normalized(event.position(), clamp=False)
             if coords:
                 self._dragging = True
+                self._drag_button = Qt.MouseButton.RightButton
+                self._press_pos = event.position()
+                self._press_norm = coords
+                self._drag_moved = False
+                self._last_norm = coords
+                self._last_move_ts = time.monotonic()
+            else:
+                self._show_context_menu(event.globalPosition().toPoint())
+            return
+
+        if event.button() == Qt.MouseButton.LeftButton:
+            coords = self._map_to_normalized(event.position(), clamp=False)
+            if coords:
+                self._dragging = True
+                self._drag_button = Qt.MouseButton.LeftButton
+                self._press_pos = event.position()
+                self._press_norm = coords
+                self._drag_moved = False
                 self._last_norm = coords
                 self._last_move_ts = time.monotonic()
                 self._ripple_pos = event.position()
@@ -147,20 +168,63 @@ class ScreenWidget(QWidget):
                 self.touch_event.emit(self.device_key, int(TouchAction.DOWN), coords[0], coords[1])
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if self._dragging and self.device_key:
-            coords = self._map_to_normalized(event.position(), clamp=True)
-            if coords:
-                self._last_norm = coords
-                now = time.monotonic()
-                if now - self._last_move_ts >= 0.014:
-                    self._last_move_ts = now
-                    self._ripple_pos = event.position()
-                    self._ripple_alpha = 140
-                    self.touch_event.emit(self.device_key, int(TouchAction.MOVE), coords[0], coords[1])
+        if not self._dragging or not self.device_key:
+            return
+        coords = self._map_to_normalized(event.position(), clamp=True)
+        if not coords:
+            return
+
+        dx = event.position().x() - self._press_pos.x()
+        dy = event.position().y() - self._press_pos.y()
+        dist_sq = dx * dx + dy * dy
+
+        if self._drag_button == Qt.MouseButton.RightButton:
+            if not self._drag_moved:
+                if dist_sq < 25.0:  # < 5px deadzone before right-drag swipe starts
+                    return
+                self._drag_moved = True
+                self._ripple_pos = self._press_pos
+                self._ripple_alpha = 180
+                self._ripple_timer.start(25)
+                self.touch_event.emit(self.device_key, int(TouchAction.DOWN), self._press_norm[0], self._press_norm[1])
+        else:
+            # Left button: 8px tap deadzone so slight tremor never breaks icon clicks
+            if not self._drag_moved and dist_sq < 64.0:
+                return
+            self._drag_moved = True
+
+        self._last_norm = coords
+        now = time.monotonic()
+        if now - self._last_move_ts >= 0.014:
+            self._last_move_ts = now
+            self._ripple_pos = event.position()
+            self._ripple_alpha = 140
+            self.touch_event.emit(self.device_key, int(TouchAction.MOVE), coords[0], coords[1])
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self._dragging and self.device_key:
-            self._dragging = False
+        if not self._dragging or not self.device_key:
+            return
+        if event.button() != self._drag_button:
+            return
+
+        btn = self._drag_button
+        self._dragging = False
+        self._drag_button = None
+
+        if btn == Qt.MouseButton.RightButton:
+            if not self._drag_moved:
+                self._show_context_menu(event.globalPosition().toPoint())
+                return
+            coords = self._map_to_normalized(event.position(), clamp=True)
+            nx, ny = coords if coords else self._last_norm
+            self.touch_event.emit(self.device_key, int(TouchAction.MOVE), nx, ny)
+            self.touch_event.emit(self.device_key, int(TouchAction.UP), nx, ny)
+            return
+
+        # Left button release: if inside tap deadzone, release cleanly at exact press coordinates
+        if not self._drag_moved:
+            self.touch_event.emit(self.device_key, int(TouchAction.UP), self._press_norm[0], self._press_norm[1])
+        else:
             coords = self._map_to_normalized(event.position(), clamp=True)
             nx, ny = coords if coords else self._last_norm
             self.touch_event.emit(self.device_key, int(TouchAction.MOVE), nx, ny)
@@ -176,12 +240,14 @@ class ScreenWidget(QWidget):
         delta = event.angleDelta().y()
         if delta == 0:
             return
-        step = 0.14 if delta > 0 else -0.14
+        step = 0.16 if delta > 0 else -0.16
         ny2 = max(0.05, min(0.95, ny + step))
-        self.touch_event.emit(self.device_key, int(TouchAction.DOWN), nx, ny)
-        self.touch_event.emit(self.device_key, int(TouchAction.MOVE), nx, (ny + ny2) / 2.0)
-        self.touch_event.emit(self.device_key, int(TouchAction.MOVE), nx, ny2)
-        self.touch_event.emit(self.device_key, int(TouchAction.UP), nx, ny2)
+        key = self.device_key
+        self.touch_event.emit(key, int(TouchAction.DOWN), nx, ny)
+        for i in range(1, 5):
+            frac = i / 5.0
+            QTimer.singleShot(i * 10, lambda f=frac: self.touch_event.emit(key, int(TouchAction.MOVE), nx, ny + (ny2 - ny) * f))
+        QTimer.singleShot(55, lambda: self.touch_event.emit(key, int(TouchAction.UP), nx, ny2))
 
     def keyPressEvent(self, event) -> None:
         if not self.device_key:

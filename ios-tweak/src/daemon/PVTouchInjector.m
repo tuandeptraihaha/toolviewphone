@@ -45,6 +45,7 @@ static PV_IOHIDEventSystemClientDispatchEvent fn_IOHIDEventSystemClientDispatchE
 @interface PVTouchInjector ()
 @property (nonatomic, assign) PVIOHIDEventSystemClientRef hidClient;
 @property (nonatomic, strong) dispatch_queue_t hidQueue;
+@property (nonatomic, assign) CFAbsoluteTime lastDownTime;
 @end
 
 @implementation PVTouchInjector
@@ -86,16 +87,30 @@ static PV_IOHIDEventSystemClientDispatchEvent fn_IOHIDEventSystemClientDispatchE
     }
 }
 
-- (void)dispatchEvent:(PVIOHIDEventRef)eventRef {
+- (void)dispatchEvent:(PVIOHIDEventRef)eventRef action:(PVTouchAction)action isTouchEvent:(BOOL)isTouchEvent {
     if (!_hidClient || !eventRef || !fn_IOHIDEventSystemClientDispatchEvent) return;
     CFRetain(eventRef);
     dispatch_async(_hidQueue, ^{
+        if (isTouchEvent) {
+            if (action == PVTouchDown) {
+                _lastDownTime = CFAbsoluteTimeGetCurrent();
+            } else if (action == PVTouchUp || action == PVTouchCancel) {
+                CFAbsoluteTime elapsed = CFAbsoluteTimeGetCurrent() - _lastDownTime;
+                if (elapsed >= 0.0 && elapsed < 0.045) {
+                    usleep((useconds_t)((0.045 - elapsed) * 1000000.0));
+                }
+            }
+        }
         if (fn_IOHIDEventSetSenderID) {
             fn_IOHIDEventSetSenderID(eventRef, 0x8000000817319371ULL);
         }
         fn_IOHIDEventSystemClientDispatchEvent(_hidClient, eventRef);
         CFRelease(eventRef);
     });
+}
+
+- (void)dispatchEvent:(PVIOHIDEventRef)eventRef {
+    [self dispatchEvent:eventRef action:PVTouchMove isTouchEvent:NO];
 }
 
 - (void)injectTouchAction:(PVTouchAction)action normX:(float)normX normY:(float)normY fingerId:(uint8_t)fingerId {
@@ -108,13 +123,10 @@ static PV_IOHIDEventSystemClientDispatchEvent fn_IOHIDEventSystemClientDispatchE
     uint64_t ts = mach_absolute_time();
 
     Boolean isTouch = (action == PVTouchDown || action == PVTouchMove);
-    // Parent hand masks matching iOS backboardd expectations:
-    // Down/Up: Touch | Identity (0x22), Move: Position | Attribute (0x44)
-    uint32_t parentMask = (action == PVTouchMove) ? 0x44 : 0x22;
-    uint32_t childMask = (action == PVTouchMove) ? 0x44 : 0x23;
+    uint32_t eventMask = (action == PVTouchMove) ? 0x44 /* Position | Attribute */ : 0x22 /* Touch | Identity */;
 
     PVIOHIDEventRef parent = fn_IOHIDEventCreateDigitizerEvent(
-        kCFAllocatorDefault, ts, 3 /* Hand */, 0, 0, parentMask, 0,
+        kCFAllocatorDefault, ts, 3 /* Hand */, 0, 0, eventMask, 0,
         0, 0, 0, 0, 0, 0 /* isRange */, isTouch, 0
     );
     if (!parent) return;
@@ -126,7 +138,7 @@ static PV_IOHIDEventSystemClientDispatchEvent fn_IOHIDEventSystemClientDispatchE
 
     uint32_t fingerIdx = (fingerId == 0) ? 2 : (uint32_t)(fingerId + 1);
     PVIOHIDEventRef child = fn_IOHIDEventCreateDigitizerFingerEvent(
-        kCFAllocatorDefault, ts, fingerIdx, fingerIdx, childMask,
+        kCFAllocatorDefault, ts, fingerIdx, fingerIdx, eventMask,
         x, y, 0.0, 0.0, 90.0, isTouch, isTouch, 0
     );
 
@@ -142,7 +154,7 @@ static PV_IOHIDEventSystemClientDispatchEvent fn_IOHIDEventSystemClientDispatchE
         CFRelease(child);
     }
 
-    [self dispatchEvent:parent];
+    [self dispatchEvent:parent action:action isTouchEvent:YES];
     CFRelease(parent);
 }
 

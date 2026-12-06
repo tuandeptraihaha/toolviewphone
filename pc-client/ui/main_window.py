@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QGridLayout,
@@ -97,9 +98,14 @@ class MainWindow(QMainWindow):
         self.active_device_key: str = ""
         self._grid_mode: bool = False
         self._usb_cache: List[USBDeviceInfo] = []
+        self._last_remote_clipboard: str = ""
+        self._suppress_pc_clipboard: bool = False
 
         self._build_ui()
         self._lan_found.connect(self._on_lan_devices_found)
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.dataChanged.connect(self._on_pc_clipboard_changed)
 
         # Auto-refresh USB list periodically
         self._usb_timer = QTimer(self)
@@ -198,6 +204,10 @@ class MainWindow(QMainWindow):
 
         self.chk_sync_control = QCheckBox("Đồng bộ điều khiển tất cả máy")
         cfg_l.addWidget(self.chk_sync_control)
+
+        self.chk_sync_clipboard = QCheckBox("Đồng bộ Clipboard (PC ↔ iOS)")
+        self.chk_sync_clipboard.setChecked(True)
+        cfg_l.addWidget(self.chk_sync_clipboard)
 
         q_row = QHBoxLayout()
         self.fps_combo = QComboBox()
@@ -426,6 +436,7 @@ class MainWindow(QMainWindow):
         client.video_progress.connect(self._on_video_progress)
         client.video_finished.connect(self._on_video_finished)
         client.log_message.connect(self._on_client_log)
+        client.clipboard_received.connect(self._on_ios_clipboard_received)
 
         self._rebuild_connected_list()
         self.select_device(key)
@@ -441,6 +452,39 @@ class MainWindow(QMainWindow):
 
     def _on_client_log(self, key: str, msg: str) -> None:
         self.statusBar().showMessage(f"[{key}] Capture: {msg}")
+
+    def _on_pc_clipboard_changed(self) -> None:
+        if not self.chk_sync_clipboard.isChecked() or self._suppress_pc_clipboard:
+            return
+        cb = QApplication.clipboard()
+        if cb is None:
+            return
+        text = cb.text()
+        if not text or text == self._last_remote_clipboard:
+            return
+        self._last_remote_clipboard = text
+        targets = [c for c in self.clients.values() if c.is_connected]
+        if targets:
+            for c in targets:
+                c.send_clipboard(text)
+            self.statusBar().showMessage(f"Đã đồng bộ clipboard từ PC → iPhone ({len(text)} ký tự)")
+
+    def _on_ios_clipboard_received(self, key: str, text: str) -> None:
+        if not self.chk_sync_clipboard.isChecked() or not text:
+            return
+        cb = QApplication.clipboard()
+        if cb is None:
+            return
+        if cb.text() == text:
+            self._last_remote_clipboard = text
+            return
+        self._last_remote_clipboard = text
+        self._suppress_pc_clipboard = True
+        try:
+            cb.setText(text)
+        finally:
+            self._suppress_pc_clipboard = False
+        self.statusBar().showMessage(f"[{key}] Đã đồng bộ clipboard từ iPhone → PC ({len(text)} ký tự)")
 
     def _on_client_connected(self, key: str, info: dict) -> None:
         client = self.clients.get(key)

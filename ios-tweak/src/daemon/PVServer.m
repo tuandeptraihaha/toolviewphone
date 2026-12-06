@@ -1,5 +1,6 @@
 // ios-tweak/src/daemon/PVServer.m
 #import "PVServer.h"
+#import "PVClipboardSync.h"
 #import "PVScreenCapture.h"
 #import "PVTouchInjector.h"
 #import "PVVideoImporter.h"
@@ -59,6 +60,9 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
 @property (nonatomic, strong) PVScreenCapture *capture;
 @property (nonatomic, strong) PVTouchInjector *injector;
 @property (nonatomic, strong) PVVideoImporter *importer;
+@property (nonatomic, strong) PVClipboardSync *clipboard;
+@property (nonatomic, strong) NSMutableArray<PVClientSession *> *sessions;
+@property (nonatomic, strong) NSLock *sessionsLock;
 @end
 
 @implementation PVServer
@@ -72,8 +76,26 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
         _capture = [PVScreenCapture new];
         _injector = [PVTouchInjector new];
         _importer = [PVVideoImporter new];
+        _clipboard = [PVClipboardSync new];
+        _sessions = [NSMutableArray array];
+        _sessionsLock = [NSLock new];
+        __weak typeof(self) weakSelf = self;
+        _clipboard.onClipboardChanged = ^(NSString *text) {
+            [weakSelf broadcastClipboardText:text];
+        };
     }
     return self;
+}
+
+- (void)broadcastClipboardText:(NSString *)text {
+    if (!text.length) return;
+    NSData *pkt = PVEncodeJSONPacket(PVMsgClipboardSync, @{ @"text": text });
+    [_sessionsLock lock];
+    NSArray *copy = [_sessions copy];
+    [_sessionsLock unlock];
+    for (PVClientSession *s in copy) {
+        [s sendPacket:pkt];
+    }
 }
 
 - (NSString *)sysctlString:(const char *)name fallback:(NSString *)fb {
@@ -162,6 +184,7 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
     }
 
     _running = YES;
+    [_clipboard start];
     [self startUDPDiscoveryResponder];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -226,9 +249,16 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
 
 - (void)handleClientFD:(int)cfd {
     PVClientSession *session = [[PVClientSession alloc] initWithFD:cfd];
+    [_sessionsLock lock];
+    [_sessions addObject:session];
+    [_sessionsLock unlock];
 
     // Send HELLO_INFO immediately
     [session sendPacket:PVEncodeJSONPacket(PVMsgHelloInfo, [self deviceHelloInfo])];
+    NSString *curClip = [_clipboard currentText];
+    if (curClip.length > 0) {
+        [session sendPacket:PVEncodeJSONPacket(PVMsgClipboardSync, @{ @"text": curClip })];
+    }
 
     // Video streaming loop
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
@@ -293,6 +323,9 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
                 [self processMessage:msgType payload:payload session:session];
             }
         }
+        [_sessionsLock lock];
+        [_sessions removeObject:session];
+        [_sessionsLock unlock];
         [session closeSocket];
     });
 }
@@ -333,6 +366,14 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
             if (d[@"fps"]) _capture.targetFPS = MAX(1, MIN(60, [d[@"fps"] integerValue]));
             if (d[@"scale"]) _capture.scale = MAX(0.2, MIN(1.0, [d[@"scale"] doubleValue]));
             if (d[@"quality"]) _capture.jpegQuality = MAX(0.15, MIN(0.95, [d[@"quality"] doubleValue]));
+            break;
+        }
+        case PVMsgClipboardSync: {
+            NSDictionary *d = PVDecodeJSON(payload);
+            NSString *txt = d[@"text"];
+            if ([txt isKindOfClass:[NSString class]]) {
+                [_clipboard setRemoteText:txt];
+            }
             break;
         }
         case PVMsgVideoPushStart: {
