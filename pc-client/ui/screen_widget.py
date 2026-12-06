@@ -30,6 +30,7 @@ class ScreenWidget(QWidget):
         self._drag_moved = False
         self._last_norm: Tuple[float, float] = (0.5, 0.5)
         self._last_move_ts: float = 0.0
+        self._wheel_busy = False
         self._ripple_pos: Optional[QPointF] = None
         self._ripple_alpha = 0
         self._fps_text = ""
@@ -138,7 +139,7 @@ class ScreenWidget(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self.selected.emit(self.device_key)
-        if not self.device_key:
+        if not self.device_key or self._dragging:
             return
 
         if event.button() == Qt.MouseButton.RightButton:
@@ -238,7 +239,7 @@ class ScreenWidget(QWidget):
             self.touch_event.emit(self.device_key, int(TouchAction.UP), nx, ny)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        if not self.device_key or self._frame_rect.isEmpty():
+        if not self.device_key or self._frame_rect.isEmpty() or self._dragging or self._wheel_busy:
             return
         coords = self._map_to_normalized(event.position())
         if not coords:
@@ -247,14 +248,27 @@ class ScreenWidget(QWidget):
         delta = event.angleDelta().y()
         if delta == 0:
             return
+        self._wheel_busy = True
         step = 0.16 if delta > 0 else -0.16
         ny2 = max(0.05, min(0.95, ny + step))
         key = self.device_key
         self.touch_event.emit(key, int(TouchAction.DOWN), nx, ny)
         for i in range(1, 5):
             frac = i / 5.0
-            QTimer.singleShot(i * 10, lambda f=frac: self.touch_event.emit(key, int(TouchAction.MOVE), nx, ny + (ny2 - ny) * f))
-        QTimer.singleShot(55, lambda: self.touch_event.emit(key, int(TouchAction.UP), nx, ny2))
+            QTimer.singleShot(i * 12, lambda f=frac: self.touch_event.emit(key, int(TouchAction.MOVE), nx, ny + (ny2 - ny) * f))
+
+        def finish_wheel() -> None:
+            self.touch_event.emit(key, int(TouchAction.UP), nx, ny2)
+            self._wheel_busy = False
+
+        QTimer.singleShot(65, finish_wheel)
+
+    def focusOutEvent(self, event) -> None:
+        if self._dragging and self.device_key:
+            self._dragging = False
+            self._drag_button = None
+            self.touch_event.emit(self.device_key, int(TouchAction.UP), self._last_norm[0], self._last_norm[1])
+        super().focusOutEvent(event)
 
     def keyPressEvent(self, event) -> None:
         if not self.device_key:
