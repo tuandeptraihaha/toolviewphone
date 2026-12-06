@@ -6,13 +6,14 @@
 #import <ImageIO/ImageIO.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
+#import <mach/mach.h>
 #import <math.h>
 
 typedef struct __IOSurfaceAccelerator *PVIOSurfaceAcceleratorRef;
 
-extern IOReturn IOSurfaceAcceleratorCreate(CFAllocatorRef allocator, CFDictionaryRef properties, PVIOSurfaceAcceleratorRef *acceleratorOut);
+extern kern_return_t IOSurfaceAcceleratorCreate(CFAllocatorRef allocator, CFDictionaryRef properties, PVIOSurfaceAcceleratorRef *acceleratorOut);
 extern CFRunLoopSourceRef IOSurfaceAcceleratorGetRunLoopSource(PVIOSurfaceAcceleratorRef accelerator);
-extern IOReturn IOSurfaceAcceleratorTransferSurface(PVIOSurfaceAcceleratorRef accelerator, IOSurfaceRef sourceBuffer, IOSurfaceRef destinationBuffer, void *p1, void *p2, void *p3, void *p4);
+extern kern_return_t IOSurfaceAcceleratorTransferSurface(PVIOSurfaceAcceleratorRef accelerator, IOSurfaceRef sourceBuffer, IOSurfaceRef destinationBuffer, void *p1, void *p2, void *p3, void *p4);
 extern void CARenderServerRenderDisplay(kern_return_t a, CFStringRef b, IOSurfaceRef surface, int32_t x, int32_t y);
 extern CFIndex CARenderServerGetDirtyFrameCount(void *ctx);
 
@@ -138,8 +139,8 @@ typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
 
     if (!_accelInitAttempted) {
         _accelInitAttempted = YES;
-        IOReturn accRet = IOSurfaceAcceleratorCreate(kCFAllocatorDefault, NULL, &_accelerator);
-        if (accRet == kIOReturnSuccess && _accelerator) {
+        kern_return_t accRet = IOSurfaceAcceleratorCreate(kCFAllocatorDefault, NULL, &_accelerator);
+        if (accRet == KERN_SUCCESS && _accelerator) {
             CFRunLoopSourceRef rls = IOSurfaceAcceleratorGetRunLoopSource(_accelerator);
             if (rls) {
                 CFRunLoopAddSource(CFRunLoopGetMain(), rls, kCFRunLoopDefaultMode);
@@ -205,8 +206,8 @@ typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
     if (!surface) return nil;
 
     uint32_t seed = 0;
-    IOReturn lockRet = IOSurfaceLock(surface, kIOSurfaceLockReadOnly, &seed);
-    if (lockRet != kIOReturnSuccess) {
+    kern_return_t lockRet = IOSurfaceLock(surface, kIOSurfaceLockReadOnly, &seed);
+    if (lockRet != KERN_SUCCESS) {
         _lastStatus = [NSString stringWithFormat:@"IOSurfaceLock err=0x%x", lockRet];
         return nil;
     }
@@ -315,8 +316,8 @@ typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
         CARenderServerRenderDisplay(0, CFSTR("LCD"), _srcSurface, 0, 0);
 
         if (_accelerator) {
-            IOReturn xfer = IOSurfaceAcceleratorTransferSurface(_accelerator, _srcSurface, _dstSurface, NULL, NULL, NULL, NULL);
-            if (xfer == kIOReturnSuccess) {
+            kern_return_t xfer = IOSurfaceAcceleratorTransferSurface(_accelerator, _srcSurface, _dstSurface, NULL, NULL, NULL, NULL);
+            if (xfer == KERN_SUCCESS) {
                 readSurface = _dstSurface;
             }
         }
