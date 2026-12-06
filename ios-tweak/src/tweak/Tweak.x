@@ -44,14 +44,21 @@ static UIImage *pv_captureScreenImage(CGFloat scale) {
     dispatch_sync(dispatch_get_main_queue(), ^{
         UIScreen *mainScreen = [UIScreen mainScreen];
         CGRect bounds = mainScreen.bounds;
-        UIGraphicsBeginImageContextWithOptions(bounds.size, YES, mainScreen.scale * scale);
-        for (UIWindow *win in [UIApplication sharedApplication].windows) {
-            if (!win.hidden && win.alpha > 0.01) {
-                [win drawViewHierarchyInRect:win.bounds afterScreenUpdates:NO];
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+        fmt.opaque = YES;
+        fmt.scale = mainScreen.scale * scale;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:bounds.size format:fmt];
+        img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+                if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+                UIWindowScene *ws = (UIWindowScene *)scene;
+                for (UIWindow *win in ws.windows) {
+                    if (!win.hidden && win.alpha > 0.01) {
+                        [win drawViewHierarchyInRect:win.bounds afterScreenUpdates:NO];
+                    }
+                }
             }
-        }
-        img = UIGraphicsGetImageFromCurrentImageContext();
-        UIGraphicsEndImageContext();
+        }];
     });
     return img;
 }

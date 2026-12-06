@@ -3,7 +3,9 @@
 #import "../common/PVProtocol.h"
 #import <ImageIO/ImageIO.h>
 #import <dlfcn.h>
+#import <math.h>
 #import <sys/socket.h>
+#import <sys/time.h>
 #import <netinet/in.h>
 #import <arpa/inet.h>
 #import <unistd.h>

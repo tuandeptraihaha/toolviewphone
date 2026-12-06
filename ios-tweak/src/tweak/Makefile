@@ -1,10 +1,10 @@
-TARGET := iphone:clang:latest:14.0
+TARGET := iphone:clang:16.5:14.0
 
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = PhoneViewSB
 
-PhoneViewSB_FILES = Tweak.x ../common/PVProtocol.m
+PhoneViewSB_FILES = Tweak.x
 PhoneViewSB_CFLAGS = -fobjc-arc
 PhoneViewSB_FRAMEWORKS = Foundation UIKit CoreGraphics
 

@@ -158,8 +158,8 @@
 
     self.ipLabel.text = [NSString stringWithFormat:@"Wi-Fi: %@:27183\nUSB: Plug Lightning/USB-C cable to PC", [self wifiIPAddress]];
 
-    PHAuthorizationStatus st = [PHPhotoLibrary authorizationStatus];
-    NSString *stStr = (st == PHAuthorizationStatusAuthorized) ? @"Authorized" : @"Not Authorized";
+    PHAuthorizationStatus st = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelAddOnly];
+    NSString *stStr = (st == PHAuthorizationStatusAuthorized || st == PHAuthorizationStatusLimited) ? @"Authorized" : @"Not Authorized";
     self.photosLabel.text = [NSString stringWithFormat:@"Photos Camera Roll Access: %@", stStr];
 
     NSString *dir = @"/var/mobile/Media/DCIM/PhoneView";
@@ -169,7 +169,7 @@
 }
 
 - (void)requestPhotosPerm {
-    [PHPhotoLibrary requestAuthorization:^(PHAuthorizationStatus status) {
+    [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus status) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self refreshState];
         });

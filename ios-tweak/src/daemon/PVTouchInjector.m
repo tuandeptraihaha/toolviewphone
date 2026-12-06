@@ -2,8 +2,10 @@
 #import "PVTouchInjector.h"
 #import "../common/PVProtocol.h"
 #import <dlfcn.h>
+#import <math.h>
 #import <mach/mach_time.h>
 #import <sys/socket.h>
+#import <sys/time.h>
 #import <netinet/in.h>
 #import <arpa/inet.h>
 #import <unistd.h>

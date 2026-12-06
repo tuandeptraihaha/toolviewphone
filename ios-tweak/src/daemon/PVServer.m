@@ -4,8 +4,10 @@
 #import "PVTouchInjector.h"
 #import "PVVideoImporter.h"
 #import "../common/PVProtocol.h"
+#import <signal.h>
 #import <sys/socket.h>
 #import <sys/sysctl.h>
+#import <sys/time.h>
 #import <netinet/in.h>
 #import <netinet/tcp.h>
 #import <arpa/inet.h>
