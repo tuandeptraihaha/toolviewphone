@@ -7,4 +7,4 @@ Maintainer: PhoneView <dev@phoneview.local>
 Author: PhoneView
 Section: Utilities
 Depends: mobilesubstrate (>= 0.9.5000) | firmware (>= 14.0)
-SileoDepiction: https://tuandeptraihaha.github.io/toolviewphone/depiction.json
+SileoDepiction: https://raw.githubusercontent.com/tuandeptraihaha/toolviewphone/gh-pages/depiction.json
