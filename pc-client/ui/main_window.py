@@ -425,6 +425,7 @@ class MainWindow(QMainWindow):
         client.latency_updated.connect(self._on_latency_updated)
         client.video_progress.connect(self._on_video_progress)
         client.video_finished.connect(self._on_video_finished)
+        client.log_message.connect(self._on_client_log)
 
         self._rebuild_connected_list()
         self.select_device(key)
@@ -437,6 +438,9 @@ class MainWindow(QMainWindow):
         client = self.clients.get(self.active_device_key)
         if client:
             client.stop()
+
+    def _on_client_log(self, key: str, msg: str) -> None:
+        self.statusBar().showMessage(f"[{key}] Capture: {msg}")
 
     def _on_client_connected(self, key: str, info: dict) -> None:
         client = self.clients.get(key)

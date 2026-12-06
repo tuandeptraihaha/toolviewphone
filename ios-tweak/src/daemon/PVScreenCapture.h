@@ -9,6 +9,7 @@
 @property (nonatomic, assign) NSInteger targetFPS;
 @property (nonatomic, readonly) NSInteger nativeWidth;
 @property (nonatomic, readonly) NSInteger nativeHeight;
+@property (nonatomic, copy, readonly) NSString *lastStatus;
 
 - (instancetype)init;
 - (NSData *)captureJPEGFrameWithWidth:(uint16_t *)outWidth height:(uint16_t *)outHeight orientation:(uint8_t *)outOrientation;

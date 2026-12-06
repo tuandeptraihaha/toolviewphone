@@ -266,6 +266,15 @@ class IOSDeviceClient(QObject):
                         (t_sent,) = struct.unpack(">d", payload)
                         rtt_ms = (time.monotonic() - t_sent) * 1000.0
                         self.latency_updated.emit(self.device_key, max(0.0, rtt_ms))
+
+                elif msg_type == MsgType.STATUS_LOG:
+                    try:
+                        d = json.loads(payload.decode("utf-8"))
+                        msg = str(d.get("message", ""))
+                        if msg:
+                            self.log_message.emit(self.device_key, msg)
+                    except Exception:
+                        pass
         except Exception as exc:
             reason = str(exc)
         finally:

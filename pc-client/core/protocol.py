@@ -23,6 +23,7 @@ class MsgType(IntEnum):
     VIDEO_PUSH_ACK = 0x23
     PING = 0x30
     PONG = 0x31
+    STATUS_LOG = 0x32
 
 
 class TouchAction(IntEnum):

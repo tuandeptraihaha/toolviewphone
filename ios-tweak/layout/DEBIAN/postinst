@@ -14,8 +14,12 @@ fi
 chown root:wheel "$PLIST" 2>/dev/null || true
 chmod 0644 "$PLIST" 2>/dev/null || true
 
+launchctl bootout system "$PLIST" 2>/dev/null || true
 launchctl unload "$PLIST" 2>/dev/null || true
-launchctl load -w "$PLIST" 2>/dev/null || launchctl bootstrap system "$PLIST" 2>/dev/null || true
+killall -9 phoneviewd 2>/dev/null || true
+sleep 1
+
+launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load -w "$PLIST" 2>/dev/null || true
 
 if [ -x "$UICACHE" ] && [ -d "$APP_PATH" ]; then
     "$UICACHE" -p "$APP_PATH" 2>/dev/null || true

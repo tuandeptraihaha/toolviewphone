@@ -20,7 +20,8 @@ typedef NS_ENUM(uint8_t, PVMessageType) {
     PVMsgVideoPushEnd    = 0x22,
     PVMsgVideoPushAck    = 0x23,
     PVMsgPing            = 0x30,
-    PVMsgPong            = 0x31
+    PVMsgPong            = 0x31,
+    PVMsgStatusLog       = 0x32
 };
 
 typedef NS_ENUM(uint8_t, PVTouchAction) {

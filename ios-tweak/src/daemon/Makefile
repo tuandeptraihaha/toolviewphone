@@ -6,7 +6,7 @@ TOOL_NAME = phoneviewd
 
 phoneviewd_FILES = main.m PVServer.m PVScreenCapture.m PVTouchInjector.m PVVideoImporter.m
 phoneviewd_CFLAGS = -fobjc-arc
-phoneviewd_FRAMEWORKS = Foundation CoreGraphics ImageIO Photos UIKit
+phoneviewd_FRAMEWORKS = Foundation CoreGraphics CoreImage CoreVideo IOSurface QuartzCore ImageIO Photos UIKit
 phoneviewd_CODESIGN_FLAGS = -S$(abspath ../../PhoneView.entitlements)
 phoneviewd_INSTALL_PATH = /usr/local/bin
 

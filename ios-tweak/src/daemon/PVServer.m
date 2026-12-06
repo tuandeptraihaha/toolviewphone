@@ -232,6 +232,7 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
 
     // Video streaming loop
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        NSString *lastReportedStatus = @"";
         while (_running && session.active) {
             NSInteger fps = MAX(1, MIN(60, _capture.targetFPS));
             uint64_t intervalUs = (uint64_t)(1000000 / fps);
@@ -241,6 +242,11 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
                 uint16_t w = 0, h = 0;
                 uint8_t ori = 1;
                 NSData *jpeg = [_capture captureJPEGFrameWithWidth:&w height:&h orientation:&ori];
+                NSString *curStatus = _capture.lastStatus ?: @"";
+                if (![curStatus isEqualToString:lastReportedStatus] && curStatus.length > 0) {
+                    lastReportedStatus = curStatus;
+                    [session sendPacket:PVEncodeJSONPacket(PVMsgStatusLog, @{ @"message": curStatus })];
+                }
                 if (jpeg && jpeg.length > 0) {
                     NSMutableData *payload = [NSMutableData dataWithCapacity:5 + jpeg.length];
                     uint16_t netW = htons(w);
