@@ -1,43 +1,26 @@
 // ios-tweak/src/tweak/Tweak.x
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import "../common/PVProtocol.h"
-#import <sys/socket.h>
-#import <netinet/in.h>
-#import <arpa/inet.h>
-#import <unistd.h>
-#import <dlfcn.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
 
-@interface SpringBoard : UIApplication
-- (void)_simulateHomeButtonPress;
-- (void)_simulateLockButtonPress;
-@end
+static id pv_sharedInstance(NSString *className) {
+    Class cls = NSClassFromString(className);
+    if (!cls) return nil;
+    SEL sel = @selector(sharedInstance);
+    if (![cls respondsToSelector:sel]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(cls, sel);
+}
 
-@interface SBUIController : NSObject
-+ (instancetype)sharedInstance;
-- (BOOL)handleHomeButtonSinglePressUp;
-@end
-
-@interface SBMainSwitcherViewController : NSObject
-+ (instancetype)sharedInstance;
-- (void)toggleMainSwitcherWithSource:(long long)source animated:(BOOL)animated;
-@end
-
-@interface SBControlCenterController : NSObject
-+ (instancetype)sharedInstance;
-- (void)presentAnimated:(BOOL)animated;
-@end
-
-@interface SBLockScreenManager : NSObject
-+ (instancetype)sharedInstance;
-- (void)lockUIFromSource:(int)source withOptions:(id)options;
-- (void)unlockUIFromSource:(int)source withOptions:(id)options;
-@end
-
-@interface SBScreenShotter : NSObject
-+ (instancetype)sharedInstance;
-- (void)saveScreenshot:(BOOL)save;
-@end
+static void pv_callVoid0(id obj, SEL sel) {
+    if (obj && [obj respondsToSelector:sel]) {
+        ((void (*)(id, SEL))objc_msgSend)(obj, sel);
+    }
+}
 
 static UIImage *pv_captureScreenImage(CGFloat scale) {
     __block UIImage *img = nil;
@@ -66,62 +49,44 @@ static UIImage *pv_captureScreenImage(CGFloat scale) {
 static void pv_handleSpringBoardKeyAction(NSString *action) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if ([action isEqualToString:@"home"]) {
-            Class sbuiCls = NSClassFromString(@"SBUIController");
-            if (sbuiCls && [sbuiCls respondsToSelector:@selector(sharedInstance)]) {
-                id inst = [sbuiCls sharedInstance];
-                if ([inst respondsToSelector:@selector(handleHomeButtonSinglePressUp)]) {
-                    [inst handleHomeButtonSinglePressUp];
-                    return;
-                }
+            id inst = pv_sharedInstance(@"SBUIController");
+            SEL homeSel = @selector(handleHomeButtonSinglePressUp);
+            if (inst && [inst respondsToSelector:homeSel]) {
+                ((BOOL (*)(id, SEL))objc_msgSend)(inst, homeSel);
+                return;
             }
-            SpringBoard *app = (SpringBoard *)[UIApplication sharedApplication];
-            if ([app respondsToSelector:@selector(_simulateHomeButtonPress)]) {
-                [app _simulateHomeButtonPress];
-            }
+            pv_callVoid0([UIApplication sharedApplication], @selector(_simulateHomeButtonPress));
         } else if ([action isEqualToString:@"lock"]) {
-            Class lockCls = NSClassFromString(@"SBLockScreenManager");
-            if (lockCls && [lockCls respondsToSelector:@selector(sharedInstance)]) {
-                id mgr = [lockCls sharedInstance];
-                if ([mgr respondsToSelector:@selector(lockUIFromSource:withOptions:)]) {
-                    [mgr lockUIFromSource:1 withOptions:nil];
-                    return;
-                }
+            id mgr = pv_sharedInstance(@"SBLockScreenManager");
+            SEL lockSel = @selector(lockUIFromSource:withOptions:);
+            if (mgr && [mgr respondsToSelector:lockSel]) {
+                ((void (*)(id, SEL, int, id))objc_msgSend)(mgr, lockSel, 1, nil);
+                return;
             }
-            SpringBoard *app = (SpringBoard *)[UIApplication sharedApplication];
-            if ([app respondsToSelector:@selector(_simulateLockButtonPress)]) {
-                [app _simulateLockButtonPress];
-            }
+            pv_callVoid0([UIApplication sharedApplication], @selector(_simulateLockButtonPress));
         } else if ([action isEqualToString:@"wake"]) {
-            Class lockCls = NSClassFromString(@"SBLockScreenManager");
-            if (lockCls && [lockCls respondsToSelector:@selector(sharedInstance)]) {
-                id mgr = [lockCls sharedInstance];
-                if ([mgr respondsToSelector:@selector(unlockUIFromSource:withOptions:)]) {
-                    [mgr unlockUIFromSource:1 withOptions:nil];
-                }
+            id mgr = pv_sharedInstance(@"SBLockScreenManager");
+            SEL unlockSel = @selector(unlockUIFromSource:withOptions:);
+            if (mgr && [mgr respondsToSelector:unlockSel]) {
+                ((void (*)(id, SEL, int, id))objc_msgSend)(mgr, unlockSel, 1, nil);
             }
         } else if ([action isEqualToString:@"switcher"]) {
-            Class swCls = NSClassFromString(@"SBMainSwitcherViewController");
-            if (swCls && [swCls respondsToSelector:@selector(sharedInstance)]) {
-                id sw = [swCls sharedInstance];
-                if ([sw respondsToSelector:@selector(toggleMainSwitcherWithSource:animated:)]) {
-                    [sw toggleMainSwitcherWithSource:1 animated:YES];
-                }
+            id sw = pv_sharedInstance(@"SBMainSwitcherViewController");
+            SEL swSel = @selector(toggleMainSwitcherWithSource:animated:);
+            if (sw && [sw respondsToSelector:swSel]) {
+                ((void (*)(id, SEL, long long, BOOL))objc_msgSend)(sw, swSel, 1, YES);
             }
         } else if ([action isEqualToString:@"control_center"]) {
-            Class ccCls = NSClassFromString(@"SBControlCenterController");
-            if (ccCls && [ccCls respondsToSelector:@selector(sharedInstance)]) {
-                id cc = [ccCls sharedInstance];
-                if ([cc respondsToSelector:@selector(presentAnimated:)]) {
-                    [cc presentAnimated:YES];
-                }
+            id cc = pv_sharedInstance(@"SBControlCenterController");
+            SEL ccSel = @selector(presentAnimated:);
+            if (cc && [cc respondsToSelector:ccSel]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(cc, ccSel, YES);
             }
         } else if ([action isEqualToString:@"screenshot"]) {
-            Class ssCls = NSClassFromString(@"SBScreenShotter");
-            if (ssCls && [ssCls respondsToSelector:@selector(sharedInstance)]) {
-                id ss = [ssCls sharedInstance];
-                if ([ss respondsToSelector:@selector(saveScreenshot:)]) {
-                    [ss saveScreenshot:YES];
-                }
+            id ss = pv_sharedInstance(@"SBScreenShotter");
+            SEL ssSel = @selector(saveScreenshot:);
+            if (ss && [ss respondsToSelector:ssSel]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(ss, ssSel, YES);
             }
         }
     });
