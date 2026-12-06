@@ -28,10 +28,8 @@ typedef PVIOHIDEventRef (*PV_IOHIDEventCreateKeyboardEvent)(
     uint32_t usage, Boolean down, uint32_t flags);
 typedef void (*PV_IOHIDEventAppendEvent)(PVIOHIDEventRef parent, PVIOHIDEventRef child, uint32_t options);
 typedef void (*PV_IOHIDEventSetIntegerValue)(PVIOHIDEventRef event, uint32_t field, CFIndex value);
+typedef void (*PV_IOHIDEventSetSenderID)(PVIOHIDEventRef event, uint64_t senderID);
 typedef void (*PV_IOHIDEventSystemClientDispatchEvent)(PVIOHIDEventSystemClientRef client, PVIOHIDEventRef event);
-typedef void (*PV_BKSHIDEventSetDigitizerInfo)(
-    PVIOHIDEventRef event, uint32_t contextID, uint8_t systemGesturePossible,
-    uint8_t isSystemGestureChange, CFStringRef displayUUID, double initialTouchTS, float maxForce);
 
 static PV_IOHIDEventSystemClientCreate fn_IOHIDEventSystemClientCreate = NULL;
 static PV_IOHIDEventCreateDigitizerEvent fn_IOHIDEventCreateDigitizerEvent = NULL;
@@ -39,11 +37,12 @@ static PV_IOHIDEventCreateDigitizerFingerEvent fn_IOHIDEventCreateDigitizerFinge
 static PV_IOHIDEventCreateKeyboardEvent fn_IOHIDEventCreateKeyboardEvent = NULL;
 static PV_IOHIDEventAppendEvent fn_IOHIDEventAppendEvent = NULL;
 static PV_IOHIDEventSetIntegerValue fn_IOHIDEventSetIntegerValue = NULL;
+static PV_IOHIDEventSetSenderID fn_IOHIDEventSetSenderID = NULL;
 static PV_IOHIDEventSystemClientDispatchEvent fn_IOHIDEventSystemClientDispatchEvent = NULL;
-static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
 
 @interface PVTouchInjector ()
 @property (nonatomic, assign) PVIOHIDEventSystemClientRef hidClient;
+@property (nonatomic, strong) dispatch_queue_t hidQueue;
 @end
 
 @implementation PVTouchInjector
@@ -59,11 +58,8 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
             fn_IOHIDEventCreateKeyboardEvent = (PV_IOHIDEventCreateKeyboardEvent)dlsym(iokit, "IOHIDEventCreateKeyboardEvent");
             fn_IOHIDEventAppendEvent = (PV_IOHIDEventAppendEvent)dlsym(iokit, "IOHIDEventAppendEvent");
             fn_IOHIDEventSetIntegerValue = (PV_IOHIDEventSetIntegerValue)dlsym(iokit, "IOHIDEventSetIntegerValue");
+            fn_IOHIDEventSetSenderID = (PV_IOHIDEventSetSenderID)dlsym(iokit, "IOHIDEventSetSenderID");
             fn_IOHIDEventSystemClientDispatchEvent = (PV_IOHIDEventSystemClientDispatchEvent)dlsym(iokit, "IOHIDEventSystemClientDispatchEvent");
-        }
-        void *bks = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
-        if (bks) {
-            fn_BKSHIDEventSetDigitizerInfo = (PV_BKSHIDEventSetDigitizerInfo)dlsym(bks, "BKSHIDEventSetDigitizerInfo");
         }
     });
 }
@@ -72,6 +68,7 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
     self = [super init];
     if (self) {
         [PVTouchInjector loadHIDSymbols];
+        _hidQueue = dispatch_queue_create("com.phoneview.hid", DISPATCH_QUEUE_SERIAL);
         if (fn_IOHIDEventSystemClientCreate) {
             _hidClient = fn_IOHIDEventSystemClientCreate(kCFAllocatorDefault);
         }
@@ -86,8 +83,20 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
     }
 }
 
+- (void)dispatchEvent:(PVIOHIDEventRef)eventRef {
+    if (!_hidClient || !eventRef || !fn_IOHIDEventSystemClientDispatchEvent) return;
+    CFRetain(eventRef);
+    dispatch_async(_hidQueue, ^{
+        if (fn_IOHIDEventSetSenderID) {
+            fn_IOHIDEventSetSenderID(eventRef, 0x8000000817319371ULL);
+        }
+        fn_IOHIDEventSystemClientDispatchEvent(_hidClient, eventRef);
+        CFRelease(eventRef);
+    });
+}
+
 - (void)injectTouchAction:(PVTouchAction)action normX:(float)normX normY:(float)normY fingerId:(uint8_t)fingerId {
-    if (!_hidClient || !fn_IOHIDEventCreateDigitizerEvent || !fn_IOHIDEventCreateDigitizerFingerEvent || !fn_IOHIDEventSystemClientDispatchEvent) {
+    if (!_hidClient || !fn_IOHIDEventCreateDigitizerEvent || !fn_IOHIDEventCreateDigitizerFingerEvent) {
         return;
     }
 
@@ -125,26 +134,22 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
         CFRelease(child);
     }
 
-    if (fn_BKSHIDEventSetDigitizerInfo) {
-        fn_BKSHIDEventSetDigitizerInfo(parent, 0, 0, 0, NULL, 0, 0.0f);
-    }
-
-    fn_IOHIDEventSystemClientDispatchEvent(_hidClient, parent);
+    [self dispatchEvent:parent];
     CFRelease(parent);
 }
 
 - (void)dispatchHIDKeyUsagePage:(uint32_t)page usage:(uint32_t)usage {
-    if (!_hidClient || !fn_IOHIDEventCreateKeyboardEvent || !fn_IOHIDEventSystemClientDispatchEvent) return;
+    if (!_hidClient || !fn_IOHIDEventCreateKeyboardEvent) return;
     uint64_t ts = mach_absolute_time();
     PVIOHIDEventRef downEv = fn_IOHIDEventCreateKeyboardEvent(kCFAllocatorDefault, ts, page, usage, true, 0);
     if (downEv) {
-        fn_IOHIDEventSystemClientDispatchEvent(_hidClient, downEv);
+        [self dispatchEvent:downEv];
         CFRelease(downEv);
     }
     usleep(35000);
     PVIOHIDEventRef upEv = fn_IOHIDEventCreateKeyboardEvent(kCFAllocatorDefault, mach_absolute_time(), page, usage, false, 0);
     if (upEv) {
-        fn_IOHIDEventSystemClientDispatchEvent(_hidClient, upEv);
+        [self dispatchEvent:upEv];
         CFRelease(upEv);
     }
 }
@@ -169,7 +174,7 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
 
     NSData *json = [NSJSONSerialization dataWithJSONObject:cmd options:0 error:nil];
     uint8_t hdr[5];
-    hdr[0] = 0x02; // command
+    hdr[0] = 0x02;
     uint32_t netLen = htonl((uint32_t)json.length);
     memcpy(hdr + 1, &netLen, 4);
 
@@ -180,18 +185,16 @@ static PV_BKSHIDEventSetDigitizerInfo fn_BKSHIDEventSetDigitizerInfo = NULL;
 
 - (void)performKeyAction:(NSString *)action {
     if (!action.length) return;
-    // Notify SpringBoard tweak first for reliable OS-level UI actions
     [self sendSpringBoardCommand:@{ @"type": @"key", @"action": action }];
 
-    // Also dispatch HID consumer/keyboard events for hardware keys
     if ([action isEqualToString:@"home"]) {
-        [self dispatchHIDKeyUsagePage:0x0C usage:0x40]; // Consumer Menu / Home
+        [self dispatchHIDKeyUsagePage:0x0C usage:0x40];
     } else if ([action isEqualToString:@"lock"] || [action isEqualToString:@"wake"]) {
-        [self dispatchHIDKeyUsagePage:0x0C usage:0x30]; // Consumer Power
+        [self dispatchHIDKeyUsagePage:0x0C usage:0x30];
     } else if ([action isEqualToString:@"vol_up"]) {
-        [self dispatchHIDKeyUsagePage:0x0C usage:0xE9]; // Volume Increment
+        [self dispatchHIDKeyUsagePage:0x0C usage:0xE9];
     } else if ([action isEqualToString:@"vol_down"]) {
-        [self dispatchHIDKeyUsagePage:0x0C usage:0xEA]; // Volume Decrement
+        [self dispatchHIDKeyUsagePage:0x0C usage:0xEA];
     }
 }
 

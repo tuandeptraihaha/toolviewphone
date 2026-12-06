@@ -35,10 +35,20 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
 - (BOOL)sendPacket:(NSData *)packet {
     if (!self.active || self.fd < 0) return NO;
     [self.sendLock lock];
-    BOOL ok = PVSendAll(self.fd, packet.bytes, packet.length);
+    BOOL ok = (self.fd >= 0) && PVSendAll(self.fd, packet.bytes, packet.length);
     [self.sendLock unlock];
     if (!ok) self.active = NO;
     return ok;
+}
+- (void)closeSocket {
+    self.active = NO;
+    [self.sendLock lock];
+    if (self.fd >= 0) {
+        shutdown(self.fd, SHUT_RDWR);
+        close(self.fd);
+        self.fd = -1;
+    }
+    [self.sendLock unlock];
 }
 @end
 
@@ -89,22 +99,26 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
                             (long)osVer.majorVersion, (long)osVer.minorVersion, (long)osVer.patchVersion];
 
     NSString *udid = @"";
-    void *mg = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
-    if (mg) {
-        PV_MGCopyAnswerStr fn = (PV_MGCopyAnswerStr)dlsym(mg, "MGCopyAnswer");
-        if (fn) {
-            CFTypeRef nameRef = fn(CFSTR("UserAssignedDeviceName"));
-            if (nameRef && CFGetTypeID(nameRef) == CFStringGetTypeID()) {
-                deviceName = [(__bridge NSString *)nameRef copy];
-            }
-            if (nameRef) CFRelease(nameRef);
-
-            CFTypeRef udidRef = fn(CFSTR("UniqueDeviceID"));
-            if (udidRef && CFGetTypeID(udidRef) == CFStringGetTypeID()) {
-                udid = [(__bridge NSString *)udidRef copy];
-            }
-            if (udidRef) CFRelease(udidRef);
+    static PV_MGCopyAnswerStr fn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *mg = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
+        if (mg) {
+            fn = (PV_MGCopyAnswerStr)dlsym(mg, "MGCopyAnswer");
         }
+    });
+    if (fn) {
+        CFTypeRef nameRef = fn(CFSTR("UserAssignedDeviceName"));
+        if (nameRef && CFGetTypeID(nameRef) == CFStringGetTypeID()) {
+            deviceName = [(__bridge NSString *)nameRef copy];
+        }
+        if (nameRef) CFRelease(nameRef);
+
+        CFTypeRef udidRef = fn(CFSTR("UniqueDeviceID"));
+        if (udidRef && CFGetTypeID(udidRef) == CFStringGetTypeID()) {
+            udid = [(__bridge NSString *)udidRef copy];
+        }
+        if (udidRef) CFRelease(udidRef);
     }
 
     return @{
@@ -273,8 +287,7 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
                 [self processMessage:msgType payload:payload session:session];
             }
         }
-        session.active = NO;
-        close(cfd);
+        [session closeSocket];
     });
 }
 

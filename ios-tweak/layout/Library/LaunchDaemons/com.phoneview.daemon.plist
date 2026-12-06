@@ -8,15 +8,44 @@
     <array>
         <string>/usr/local/bin/phoneviewd</string>
     </array>
-    <key>RunAtLoad</key>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>DISABLE_TWEAKS</key>
+        <string>1</string>
+    </dict>
+    <key>EnablePressuredExit</key>
+    <false/>
+    <key>EnableTransactions</key>
+    <false/>
+    <key>ExitTimeOut</key>
+    <integer>3</integer>
+    <key>GroupName</key>
+    <string>mobile</string>
+    <key>HighPriorityIO</key>
     <true/>
     <key>KeepAlive</key>
     <true/>
-    <key>UserName</key>
-    <string>mobile</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>RunAtLoad</key>
+    <true/>
     <key>StandardOutPath</key>
     <string>/tmp/phoneviewd.log</string>
     <key>StandardErrorPath</key>
     <string>/tmp/phoneviewd.err.log</string>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+    <key>UserName</key>
+    <string>mobile</string>
+    <key>_AdditionalProperties</key>
+    <dict>
+        <key>RunningBoard</key>
+        <dict>
+            <key>Managed</key>
+            <false/>
+            <key>Reported</key>
+            <false/>
+        </dict>
+    </dict>
 </dict>
 </plist>
