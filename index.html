@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PhoneView Sileo Repo</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f131a; color: #e6edf3; max-width: 640px; margin: 48px auto; padding: 0 20px; }
+    .card { background: #161b22; border: 1px solid #30363d; border-radius: 14px; padding: 24px; }
+    h1 { margin-top: 0; font-size: 24px; }
+    a.btn { display: inline-block; background: #2f81f7; color: #fff; padding: 12px 20px; border-radius: 10px; text-decoration: none; font-weight: 600; margin-top: 12px; margin-right: 10px; }
+    code { background: #0d1117; padding: 3px 6px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>PhoneView Sileo Repository</h1>
+    <p>Add this repository directly to Sileo or Zebra on your jailbroken iOS device:</p>
+    <p><code id="repo-url"></code></p>
+    <a id="sileo-btn" class="btn" href="#">Add to Sileo</a>
+    <a id="zebra-btn" class="btn" href="#">Add to Zebra</a>
+  </div>
+  <script>
+    const url = window.location.href.replace(/index\.html$/, "");
+    document.getElementById("repo-url").textContent = url;
+    document.getElementById("sileo-btn").href = "sileo://source/" + url;
+    document.getElementById("zebra-btn").href = "zbra://sources/add/" + url;
+  </script>
+</body>
+</html>
