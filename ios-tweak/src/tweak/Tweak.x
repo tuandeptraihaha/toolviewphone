@@ -610,7 +610,7 @@ static void pv_handleBridgeClient(int cfd) {
             }
         } else if (op == 0x04) {
             pv_sb_initHID();
-            NSString *diag = [NSString stringWithFormat:@"sb=1.0.17 hid=%d sid=0x%llx bks=%d cnt=%llu hwD=[%s] hwU=[%s]",
+            NSString *diag = [NSString stringWithFormat:@"sb=1.0.18 hid=%d sid=0x%llx bks=%d cnt=%llu hwD=[%s] hwU=[%s]",
                               gSBHidClient ? 1 : 0, (unsigned long long)gSBSenderID,
                               fn_sb_BKSHIDEventSetDigitizerInfo ? 1 : 0, (unsigned long long)gSBTouchCount,
                               gHWDownDesc, gHWUpDesc];
