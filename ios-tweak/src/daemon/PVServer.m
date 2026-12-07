@@ -199,6 +199,8 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
             }
             int nodelay = 1;
             setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+            int nosig = 1;
+            setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig));
             [self handleClientFD:cfd];
         }
     });
@@ -307,25 +309,38 @@ typedef CFTypeRef (*PV_MGCopyAnswerStr)(CFStringRef key);
     // Command reader loop
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         while (_running && session.active) {
-            uint32_t netLen = 0;
-            if (!PVRecvAll(cfd, &netLen, 4)) break;
-            uint32_t totalLen = ntohl(netLen);
-            if (totalLen == 0 || totalLen > PV_MAX_PACKET_SIZE) break;
-
-            uint8_t msgType = 0;
-            if (!PVRecvAll(cfd, &msgType, 1)) break;
-
-            NSData *payload = nil;
-            uint32_t payloadLen = totalLen - 1;
-            if (payloadLen > 0) {
-                NSMutableData *buf = [NSMutableData dataWithLength:payloadLen];
-                if (!PVRecvAll(cfd, buf.mutableBytes, payloadLen)) break;
-                payload = buf;
-            }
-
+            BOOL ok = YES;
             @autoreleasepool {
-                [self processMessage:msgType payload:payload session:session];
+                uint32_t netLen = 0;
+                if (!PVRecvAll(cfd, &netLen, 4)) {
+                    ok = NO;
+                } else {
+                    uint32_t totalLen = ntohl(netLen);
+                    if (totalLen == 0 || totalLen > PV_MAX_PACKET_SIZE) {
+                        ok = NO;
+                    } else {
+                        uint8_t msgType = 0;
+                        if (!PVRecvAll(cfd, &msgType, 1)) {
+                            ok = NO;
+                        } else {
+                            NSData *payload = nil;
+                            uint32_t payloadLen = totalLen - 1;
+                            if (payloadLen > 0) {
+                                NSMutableData *buf = [NSMutableData dataWithLength:payloadLen];
+                                if (!buf || !PVRecvAll(cfd, buf.mutableBytes, payloadLen)) {
+                                    ok = NO;
+                                } else {
+                                    payload = buf;
+                                }
+                            }
+                            if (ok) {
+                                [self processMessage:msgType payload:payload session:session];
+                            }
+                        }
+                    }
+                }
             }
+            if (!ok) break;
         }
         [_sessionsLock lock];
         [_sessions removeObject:session];

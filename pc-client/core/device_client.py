@@ -30,7 +30,7 @@ from .usbmux import connect_usb_port
 from .video_prep import prepare_video_for_ios
 
 
-CHUNK_SIZE = 128 * 1024
+CHUNK_SIZE = 64 * 1024
 
 
 @dataclass
@@ -340,21 +340,7 @@ class IOSDeviceClient(QObject):
             job = self._upload_queue.get()
             if job is None:
                 break
-            if not self._running:
-                self.video_progress.emit(self.device_key, job.job_id, 0, "Mất kết nối thiết bị")
-                self.video_finished.emit(self.device_key, job.job_id, False, "Mất kết nối thiết bị")
-                continue
             self._execute_upload_job(job)
-            if self._running and job.batch_total > 1:
-                time.sleep(0.15)
-        while not self._upload_queue.empty():
-            try:
-                rem = self._upload_queue.get_nowait()
-            except queue.Empty:
-                break
-            if rem is not None:
-                self.video_progress.emit(self.device_key, rem.job_id, 0, "Mất kết nối thiết bị")
-                self.video_finished.emit(self.device_key, rem.job_id, False, "Mất kết nối thiết bị")
 
     def _execute_upload_job(self, job: VideoUploadJob) -> None:
         temp_created = False
@@ -403,10 +389,9 @@ class IOSDeviceClient(QObject):
                         self.device_key,
                         job.job_id,
                         pct,
-                        f"Uploading {sent // (1024 * 1024)}/{max(1, file_size // (1024 * 1024))} MB",
+                        f"Uploading {sent / (1024 * 1024):.1f}/{max(0.1, file_size / (1024 * 1024)):.1f} MB",
                     )
-                    if self.mode != "usb":
-                        time.sleep(0.002)
+                    time.sleep(0.001)
 
             self.video_progress.emit(self.device_key, job.job_id, 97, "Saving to iOS Photos...")
             if not self._send_raw(encode_json_packet(MsgType.VIDEO_PUSH_END, {"transfer_id": transfer_id})):
