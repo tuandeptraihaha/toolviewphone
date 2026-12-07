@@ -8,16 +8,17 @@ from PyQt6.QtCore import QPointF, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPen, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import QMenu, QWidget
 
+from core.protocol import TouchAction
+
 
 class ScreenWidget(QWidget):
-    """Canvas emitting only the 6 unified Touch Simulation actions:
-    Tap, Swipe, Long Press, Pinch, Rotate, and Multi-touch.
-    """
+    """Canvas powered by unified Touch Simulation (Tap, Swipe, Long Press, Pinch, Rotate, Multi-touch)."""
 
-    gesture_cmd = pyqtSignal(str, dict)  # device_key, touch simulation payload
-    key_action = pyqtSignal(str, str)    # device_key, hardware key action
+    gesture_cmd = pyqtSignal(str, dict)      # device_key, touch simulation payload
+    multi_touch_event = pyqtSignal(str, list)  # device_key, [(fid, TouchAction, nx, ny), ...]
+    key_action = pyqtSignal(str, str)        # device_key, hardware key action
     text_typed = pyqtSignal(str, str, bool)  # device_key, text, submit
-    selected = pyqtSignal(str)           # device_key
+    selected = pyqtSignal(str)               # device_key
 
     def __init__(self, device_key: str = "", title: str = "No Device", parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -31,6 +32,8 @@ class ScreenWidget(QWidget):
         self._press_norm: Tuple[float, float] = (0.5, 0.5)
         self._press_ts: float = 0.0
         self._drag_moved = False
+        self._live_dragging = False
+        self._last_move_ts: float = 0.0
         self._cur_pos = QPointF()
         self._cur_norm: Tuple[float, float] = (0.5, 0.5)
         self._last_norm: Tuple[float, float] = (0.5, 0.5)
@@ -151,13 +154,6 @@ class ScreenWidget(QWidget):
                 "Chưa có hình ảnh\nKết nối iPhone qua USB hoặc Wi-Fi",
             )
 
-        # Draw active drag vector preview (Swipe / Multi-touch trajectory)
-        if self._pressing and self._drag_moved and not self._frame_rect.isEmpty():
-            painter.setPen(QPen(QColor(56, 189, 248, 220), 3))
-            painter.drawLine(self._press_pos, self._cur_pos)
-            painter.setBrush(QColor(56, 189, 248, 160))
-            painter.drawEllipse(self._cur_pos, 9, 9)
-
         # Draw multi-touch anchor pins
         if self._pins and not self._frame_rect.isEmpty():
             painter.setBrush(QColor(245, 158, 11, 185))
@@ -173,6 +169,19 @@ class ScreenWidget(QWidget):
             painter.setBrush(c)
             painter.setPen(QPen(QColor(147, 197, 253, self._ripple_alpha), 2))
             painter.drawEllipse(self._ripple_pos, 14, 14)
+
+    def _build_live_chord(self, action: int, nx: float, ny: float, btn: Optional[Qt.MouseButton]) -> list:
+        if btn == Qt.MouseButton.LeftButton and self._pins:
+            dx = nx - self._press_norm[0]
+            dy = ny - self._press_norm[1]
+            chord = []
+            for idx, (px, py) in enumerate(self._pins, start=1):
+                tx = max(0.0, min(1.0, px + dx))
+                ty = max(0.0, min(1.0, py + dy))
+                chord.append((idx, int(action), tx, ty))
+            chord.append((len(self._pins) + 1, int(action), nx, ny))
+            return chord
+        return [(1, int(action), nx, ny)]
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if not self._is_active_selection:
@@ -192,7 +201,9 @@ class ScreenWidget(QWidget):
             self._press_norm = coords
             self._cur_norm = coords
             self._press_ts = time.monotonic()
+            self._last_move_ts = 0.0
             self._drag_moved = False
+            self._live_dragging = False
             return
 
         if event.button() == Qt.MouseButton.LeftButton:
@@ -221,7 +232,9 @@ class ScreenWidget(QWidget):
             self._cur_norm = coords
             self._last_norm = coords
             self._press_ts = time.monotonic()
+            self._last_move_ts = 0.0
             self._drag_moved = False
+            self._live_dragging = False
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if not self._pressing or not self.device_key:
@@ -233,28 +246,54 @@ class ScreenWidget(QWidget):
         self._cur_norm = coords
         dx = event.position().x() - self._press_pos.x()
         dy = event.position().y() - self._press_pos.y()
-        if not self._drag_moved and (dx * dx + dy * dy) >= 16.0:
+        if not self._drag_moved:
+            if (dx * dx + dy * dy) < 9.0:
+                return
             self._drag_moved = True
-        if self._drag_moved:
-            self.update()
+            self._live_dragging = True
+            self._last_move_ts = time.monotonic()
+            self.multi_touch_event.emit(
+                self.device_key,
+                self._build_live_chord(TouchAction.DOWN, self._press_norm[0], self._press_norm[1], self._press_button),
+            )
+            self.multi_touch_event.emit(
+                self.device_key,
+                self._build_live_chord(TouchAction.MOVE, coords[0], coords[1], self._press_button),
+            )
+            return
+
+        now = time.monotonic()
+        if (now - self._last_move_ts) >= 0.011:
+            self._last_move_ts = now
+            self.multi_touch_event.emit(
+                self.device_key,
+                self._build_live_chord(TouchAction.MOVE, coords[0], coords[1], self._press_button),
+            )
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if not self._pressing or event.button() != self._press_button or not self.device_key:
             return
 
         btn = self._press_button
+        was_live = self._live_dragging
         self._pressing = False
         self._press_button = None
+        self._live_dragging = False
 
         dx = event.position().x() - self._press_pos.x()
         dy = event.position().y() - self._press_pos.y()
-        moved = self._drag_moved or ((dx * dx + dy * dy) >= 16.0)
+        moved = self._drag_moved or ((dx * dx + dy * dy) >= 9.0)
 
         coords = self._map_to_normalized(event.position(), clamp=True)
         x1, y1 = self._press_norm
         x2, y2 = coords if coords else self._cur_norm
         elapsed_ms = int((time.monotonic() - self._press_ts) * 1000)
         self._last_norm = (x2, y2)
+
+        if was_live:
+            self.multi_touch_event.emit(self.device_key, self._build_live_chord(TouchAction.MOVE, x2, y2, btn))
+            self.multi_touch_event.emit(self.device_key, self._build_live_chord(TouchAction.UP, x2, y2, btn))
+            return
 
         if btn == Qt.MouseButton.RightButton:
             if not moved:
@@ -264,21 +303,18 @@ class ScreenWidget(QWidget):
                     self.key_action.emit(self.device_key, "home")
                 self.update()
                 return
-            dur = max(140, min(360, elapsed_ms))
-            self._show_ripple(event.position())
             self.gesture_cmd.emit(self.device_key, {
                 "gesture": "swipe",
                 "x1": x1, "y1": y1,
                 "x2": x2, "y2": y2,
-                "duration_ms": dur,
+                "duration_ms": max(140, min(320, elapsed_ms)),
             })
             return
 
-        # Left Button -> Tap / Long Press / Swipe / Multi-touch
+        # Left Button -> Tap / Long Press / Ultra-fast flick Swipe / Multi-touch
         if not moved:
             self._show_ripple(self._press_pos)
             if self._pins:
-                # Multi-touch simultaneous tap or long press across all pinned points + cursor
                 dur = max(65, min(2000, elapsed_ms)) if elapsed_ms >= 400 else 70
                 fingers = []
                 for idx, (px, py) in enumerate(self._pins, start=1):
@@ -295,29 +331,12 @@ class ScreenWidget(QWidget):
                 self.trigger_tap(x=x1, y=y1, duration_ms=65)
             return
 
-        dur = max(140, min(360, elapsed_ms))
-        self._show_ripple(event.position())
-        if self._pins:
-            dx = x2 - x1
-            dy = y2 - y1
-            fingers = []
-            for idx, (px, py) in enumerate(self._pins, start=1):
-                tx = max(0.0, min(1.0, px + dx))
-                ty = max(0.0, min(1.0, py + dy))
-                fingers.append({"id": idx, "x1": px, "y1": py, "x2": tx, "y2": ty, "delay_ms": 0, "duration_ms": dur})
-            fingers.append({"id": len(self._pins) + 1, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "delay_ms": 0, "duration_ms": dur})
-            self.gesture_cmd.emit(self.device_key, {
-                "gesture": "multi_touch",
-                "duration_ms": dur,
-                "fingers": fingers,
-            })
-        else:
-            self.gesture_cmd.emit(self.device_key, {
-                "gesture": "swipe",
-                "x1": x1, "y1": y1,
-                "x2": x2, "y2": y2,
-                "duration_ms": dur,
-            })
+        self.gesture_cmd.emit(self.device_key, {
+            "gesture": "swipe",
+            "x1": x1, "y1": y1,
+            "x2": x2, "y2": y2,
+            "duration_ms": max(140, min(320, elapsed_ms)),
+        })
 
     def trigger_tap(self, x: Optional[float] = None, y: Optional[float] = None, duration_ms: int = 65) -> None:
         if not self.device_key:
@@ -410,9 +429,15 @@ class ScreenWidget(QWidget):
 
     def focusOutEvent(self, event) -> None:
         if self._pressing:
+            if self._live_dragging and self.device_key:
+                self.multi_touch_event.emit(
+                    self.device_key,
+                    self._build_live_chord(TouchAction.UP, self._cur_norm[0], self._cur_norm[1], self._press_button),
+                )
             self._pressing = False
             self._press_button = None
             self._drag_moved = False
+            self._live_dragging = False
             self.update()
         super().focusOutEvent(event)
 

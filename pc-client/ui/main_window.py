@@ -452,6 +452,7 @@ class MainWindow(QMainWindow):
 
         sw = ScreenWidget(device_key=key, title=client.display_name)
         sw.gesture_cmd.connect(self.dispatch_gesture_cmd)
+        sw.multi_touch_event.connect(self.dispatch_multi_touch_event)
         sw.key_action.connect(self.dispatch_key_action)
         sw.text_typed.connect(self.dispatch_text_input)
         sw.selected.connect(self.select_device)
@@ -639,6 +640,10 @@ class MainWindow(QMainWindow):
     def dispatch_gesture_cmd(self, source_key: str, gesture_dict: dict) -> None:
         for c in self._target_clients(source_key):
             c.send_gesture(gesture_dict)
+
+    def dispatch_multi_touch_event(self, source_key: str, fingers: list) -> None:
+        for c in self._target_clients(source_key):
+            c.send_multi_touch(fingers)
 
     def toggle_active_multi_touch(self) -> None:
         sw = self.screen_widgets.get(self.active_device_key)
