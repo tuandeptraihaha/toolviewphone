@@ -2,8 +2,14 @@
 #import "PVVideoImporter.h"
 #import <Photos/Photos.h>
 #import <CommonCrypto/CommonDigest.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 
-@interface PVTransferState : NSObject
+@interface PVTransferState : NSObject {
+@public
+    CC_SHA256_CTX shaCtx;
+}
 @property (nonatomic, copy) NSString *transferId;
 @property (nonatomic, copy) NSString *filename;
 @property (nonatomic, copy) NSString *filePath;
@@ -11,10 +17,24 @@
 @property (nonatomic, assign) uint64_t expectedSize;
 @property (nonatomic, assign) uint64_t receivedSize;
 @property (nonatomic, assign) BOOL saveToPhotos;
-@property (nonatomic, strong) NSFileHandle *fileHandle;
+@property (nonatomic, assign) int fd;
 @end
 
 @implementation PVTransferState
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _fd = -1;
+        CC_SHA256_Init(&shaCtx);
+    }
+    return self;
+}
+- (void)dealloc {
+    if (_fd >= 0) {
+        close(_fd);
+        _fd = -1;
+    }
+}
 @end
 
 @interface PVVideoImporter ()
@@ -75,32 +95,29 @@
     __block BOOL ok = NO;
     __block NSString *errMsg = nil;
     dispatch_sync(_ioQueue, ^{
-        NSString *safeName = [self sanitizedFilename:filename];
-        NSString *stamp = [NSString stringWithFormat:@"%lld_%@", (long long)([[NSDate date] timeIntervalSince1970] * 1000.0), safeName];
-        NSString *destPath = [_storageDir stringByAppendingPathComponent:stamp];
+        @autoreleasepool {
+            NSString *safeName = [self sanitizedFilename:filename];
+            NSString *stamp = [NSString stringWithFormat:@"%lld_%@", (long long)([[NSDate date] timeIntervalSince1970] * 1000.0), safeName];
+            NSString *destPath = [_storageDir stringByAppendingPathComponent:stamp];
 
-        NSFileManager *fm = [NSFileManager defaultManager];
-        if (![fm createFileAtPath:destPath contents:nil attributes:nil]) {
-            errMsg = [NSString stringWithFormat:@"Cannot create file at %@", destPath];
-            return;
-        }
-        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:destPath];
-        if (!fh) {
-            errMsg = @"Cannot open file handle for writing";
-            return;
-        }
+            int fd = open(destPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd < 0) {
+                errMsg = [NSString stringWithFormat:@"Cannot open %@ (errno=%d)", destPath, errno];
+                return;
+            }
 
-        PVTransferState *st = [PVTransferState new];
-        st.transferId = transferId;
-        st.filename = safeName;
-        st.filePath = destPath;
-        st.expectedSize = expectedSize;
-        st.expectedSha256 = sha256;
-        st.saveToPhotos = saveToPhotos;
-        st.receivedSize = 0;
-        st.fileHandle = fh;
-        _activeTransfers[transferId] = st;
-        ok = YES;
+            PVTransferState *st = [PVTransferState new];
+            st.transferId = transferId;
+            st.filename = safeName;
+            st.filePath = destPath;
+            st.expectedSize = expectedSize;
+            st.expectedSha256 = sha256;
+            st.saveToPhotos = saveToPhotos;
+            st.receivedSize = 0;
+            st.fd = fd;
+            _activeTransfers[transferId] = st;
+            ok = YES;
+        }
     });
 
     if (!ok && outError) *outError = errMsg;
@@ -115,94 +132,93 @@
     __block BOOL ok = NO;
     __block NSString *errMsg = nil;
     dispatch_sync(_ioQueue, ^{
-        PVTransferState *st = _activeTransfers[transferId];
-        if (!st) {
-            errMsg = @"Unknown transfer_id";
-            return;
-        }
-        @try {
-            [st.fileHandle writeData:chunk];
+        @autoreleasepool {
+            PVTransferState *st = _activeTransfers[transferId];
+            if (!st || st.fd < 0) {
+                errMsg = @"Unknown transfer_id";
+                return;
+            }
+            const uint8_t *ptr = (const uint8_t *)chunk.bytes;
+            size_t left = chunk.length;
+            while (left > 0) {
+                ssize_t w = write(st.fd, ptr, left);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    errMsg = [NSString stringWithFormat:@"Disk write error (errno=%d)", errno];
+                    return;
+                }
+                ptr += (size_t)w;
+                left -= (size_t)w;
+            }
+            CC_SHA256_Update(&st->shaCtx, chunk.bytes, (CC_LONG)chunk.length);
             st.receivedSize += chunk.length;
             ok = YES;
-        } @catch (NSException *ex) {
-            errMsg = ex.reason ?: @"Write exception";
         }
     });
     if (!ok && outError) *outError = errMsg;
     return ok;
 }
 
-- (NSString *)sha256ForFile:(NSString *)path {
-    NSInputStream *stream = [NSInputStream inputStreamWithFileAtPath:path];
-    if (!stream) return nil;
-    [stream open];
-    CC_SHA256_CTX ctx;
-    CC_SHA256_Init(&ctx);
-    uint8_t buf[65536];
-    while (YES) {
-        NSInteger n = [stream read:buf maxLength:sizeof(buf)];
-        if (n > 0) {
-            CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
-        } else {
-            break;
-        }
-    }
-    [stream close];
-    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_Final(digest, &ctx);
-    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
-    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
-        [hex appendFormat:@"%02x", digest[i]];
-    }
-    return hex;
-}
-
 - (void)finishTransfer:(NSString *)transferId
             completion:(void (^)(BOOL success, NSString *assetId, NSString *savedPath, NSString *message))completion {
     dispatch_async(_ioQueue, ^{
-        PVTransferState *st = _activeTransfers[transferId];
-        if (!st) {
-            if (completion) completion(NO, @"", @"", @"Unknown transfer_id");
-            return;
-        }
-        [_activeTransfers removeObjectForKey:transferId];
-        [st.fileHandle synchronizeFile];
-        [st.fileHandle closeFile];
-        st.fileHandle = nil;
-
-        if (st.expectedSize > 0 && st.receivedSize != st.expectedSize) {
-            NSString *msg = [NSString stringWithFormat:@"Size mismatch: got %llu expected %llu", st.receivedSize, st.expectedSize];
-            if (completion) completion(NO, @"", st.filePath, msg);
-            return;
-        }
-
-        if (st.expectedSha256.length == 64) {
-            NSString *actual = [self sha256ForFile:st.filePath];
-            if (![actual isEqualToString:[st.expectedSha256 lowercaseString]]) {
-                if (completion) completion(NO, @"", st.filePath, @"SHA-256 checksum mismatch");
+        @autoreleasepool {
+            PVTransferState *st = _activeTransfers[transferId];
+            if (!st) {
+                if (completion) completion(NO, @"", @"", @"Unknown transfer_id");
                 return;
             }
-        }
-
-        if (!st.saveToPhotos) {
-            if (completion) completion(YES, @"", st.filePath, @"Saved to device folder");
-            return;
-        }
-
-        NSURL *fileURL = [NSURL fileURLWithPath:st.filePath];
-        __block NSString *localId = @"";
-        [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
-            PHAssetChangeRequest *req = [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:fileURL];
-            PHObjectPlaceholder *ph = req.placeholderForCreatedAsset;
-            if (ph) localId = ph.localIdentifier ?: @"";
-        } completionHandler:^(BOOL success, NSError * _Nullable error) {
-            if (success) {
-                if (completion) completion(YES, localId, st.filePath, @"Imported to Photos Camera Roll");
-            } else {
-                NSString *errDesc = error ? error.localizedDescription : @"PHPhotoLibrary import failed (file kept in DCIM/PhoneView)";
-                if (completion) completion(NO, @"", st.filePath, errDesc);
+            [_activeTransfers removeObjectForKey:transferId];
+            if (st.fd >= 0) {
+                fsync(st.fd);
+                close(st.fd);
+                st.fd = -1;
             }
-        }];
+
+            if (st.expectedSize > 0 && st.receivedSize != st.expectedSize) {
+                NSString *msg = [NSString stringWithFormat:@"Size mismatch: got %llu expected %llu", st.receivedSize, st.expectedSize];
+                if (completion) completion(NO, @"", st.filePath, msg);
+                return;
+            }
+
+            if (st.expectedSha256.length == 64) {
+                uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+                CC_SHA256_Final(digest, &st->shaCtx);
+                NSMutableString *actual = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+                for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+                    [actual appendFormat:@"%02x", digest[i]];
+                }
+                if (![actual isEqualToString:[st.expectedSha256 lowercaseString]]) {
+                    if (completion) completion(NO, @"", st.filePath, @"SHA-256 checksum mismatch");
+                    return;
+                }
+            }
+
+            if (!st.saveToPhotos) {
+                if (completion) completion(YES, @"", st.filePath, @"Saved to device folder");
+                return;
+            }
+
+            NSURL *fileURL = [NSURL fileURLWithPath:st.filePath];
+            NSString *savedPath = st.filePath;
+            __block NSString *localId = @"";
+            [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+                PHAssetChangeRequest *req = [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:fileURL];
+                PHObjectPlaceholder *ph = req.placeholderForCreatedAsset;
+                if (ph) localId = ph.localIdentifier ?: @"";
+            } completionHandler:^(BOOL success, NSError * _Nullable error) {
+                @autoreleasepool {
+                    if (success) {
+                        // Photos already copied the video into PhotoLibrary; remove temp staging file
+                        [[NSFileManager defaultManager] removeItemAtPath:savedPath error:nil];
+                        if (completion) completion(YES, localId, savedPath, @"Imported to Photos Camera Roll");
+                    } else {
+                        NSString *errDesc = error ? error.localizedDescription : @"PHPhotoLibrary import failed (file kept in DCIM/PhoneView)";
+                        if (completion) completion(NO, @"", savedPath, errDesc);
+                    }
+                }
+            }];
+        }
     });
 }
 

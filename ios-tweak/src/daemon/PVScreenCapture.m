@@ -203,7 +203,7 @@ typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
                             outHeight:(uint16_t *)outH {
     if (!surface) return nil;
     if (!_ciContext) {
-        _ciContext = [CIContext contextWithOptions:nil];
+        _ciContext = [CIContext contextWithOptions:@{ kCIContextCacheIntermediates: @NO }];
     }
     CIImage *ciImg = [CIImage imageWithIOSurface:surface];
     if (!ciImg) return nil;
