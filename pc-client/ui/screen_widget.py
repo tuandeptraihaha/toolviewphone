@@ -175,7 +175,8 @@ class ScreenWidget(QWidget):
             painter.drawEllipse(self._ripple_pos, 14, 14)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        self.selected.emit(self.device_key)
+        if not self._is_active_selection:
+            self.selected.emit(self.device_key)
         if not self.device_key or self._pressing:
             return
 
@@ -232,7 +233,7 @@ class ScreenWidget(QWidget):
         self._cur_norm = coords
         dx = event.position().x() - self._press_pos.x()
         dy = event.position().y() - self._press_pos.y()
-        if not self._drag_moved and (dx * dx + dy * dy) >= 36.0:
+        if not self._drag_moved and (dx * dx + dy * dy) >= 16.0:
             self._drag_moved = True
         if self._drag_moved:
             self.update()
@@ -245,6 +246,10 @@ class ScreenWidget(QWidget):
         self._pressing = False
         self._press_button = None
 
+        dx = event.position().x() - self._press_pos.x()
+        dy = event.position().y() - self._press_pos.y()
+        moved = self._drag_moved or ((dx * dx + dy * dy) >= 16.0)
+
         coords = self._map_to_normalized(event.position(), clamp=True)
         x1, y1 = self._press_norm
         x2, y2 = coords if coords else self._cur_norm
@@ -252,14 +257,14 @@ class ScreenWidget(QWidget):
         self._last_norm = (x2, y2)
 
         if btn == Qt.MouseButton.RightButton:
-            if not self._drag_moved:
+            if not moved:
                 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                     self._show_context_menu(event.globalPosition().toPoint())
                 else:
                     self.key_action.emit(self.device_key, "home")
                 self.update()
                 return
-            dur = max(140, min(700, elapsed_ms))
+            dur = max(140, min(360, elapsed_ms))
             self._show_ripple(event.position())
             self.gesture_cmd.emit(self.device_key, {
                 "gesture": "swipe",
@@ -270,7 +275,7 @@ class ScreenWidget(QWidget):
             return
 
         # Left Button -> Tap / Long Press / Swipe / Multi-touch
-        if not self._drag_moved:
+        if not moved:
             self._show_ripple(self._press_pos)
             if self._pins:
                 # Multi-touch simultaneous tap or long press across all pinned points + cursor
@@ -290,7 +295,7 @@ class ScreenWidget(QWidget):
                 self.trigger_tap(x=x1, y=y1, duration_ms=65)
             return
 
-        dur = max(140, min(700, elapsed_ms))
+        dur = max(140, min(360, elapsed_ms))
         self._show_ripple(event.position())
         if self._pins:
             dx = x2 - x1

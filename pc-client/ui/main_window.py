@@ -590,10 +590,13 @@ class MainWindow(QMainWindow):
     def select_device(self, key: str) -> None:
         if key not in self.clients and key != "":
             return
+        changed = (key != self.active_device_key)
         self.active_device_key = key
         for k, sw in self.screen_widgets.items():
             sw.set_selected_border(k == key)
-        self._relayout_viewports()
+        sw = self.screen_widgets.get(key)
+        if not self._grid_mode and (changed or (sw is not None and not sw.isVisible())):
+            self._relayout_viewports()
 
     def set_grid_mode(self, grid: bool) -> None:
         self._grid_mode = grid
