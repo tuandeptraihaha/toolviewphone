@@ -41,21 +41,23 @@ jobs:
           make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
           cp packages/*.deb dist-debs/
 
-          # Package standalone ESign/TrollStore .ipa from compiled PhoneView.app
-          APP_DIR="$(find .theos -maxdepth 6 -name "PhoneView.app" -type d | head -n 1)"
-          if [ -n "$APP_DIR" ] && [ -d "$APP_DIR" ]; then
+          # Package standalone ESign/TrollStore .ipa from Theos-staged PhoneView.app (includes Info.plist)
+          APP_DIR="$(find .theos/_ -maxdepth 6 -name "PhoneView.app" -type d | head -n 1)"
+          if [ -n "$APP_DIR" ] && [ -f "$APP_DIR/Info.plist" ] && [ -f "$APP_DIR/PhoneView" ]; then
             IPA_STAGE="$(mktemp -d)"
             mkdir -p "$IPA_STAGE/Payload"
             cp -R "$APP_DIR" "$IPA_STAGE/Payload/PhoneView.app"
-            rm -rf "$IPA_STAGE/Payload/PhoneView.app/_CodeSignature"
+            rm -rf "$IPA_STAGE/Payload/PhoneView.app/_CodeSignature" "$IPA_STAGE/Payload/PhoneView.app/"*.dSYM
             find "$IPA_STAGE/Payload/PhoneView.app" \( -name ".DS_Store" -o -name "._*" \) -delete || true
             printf '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict/></plist>\n' > "$IPA_STAGE/empty.plist"
             ldid -S"$IPA_STAGE/empty.plist" "$IPA_STAGE/Payload/PhoneView.app/PhoneView" || true
             (cd "$IPA_STAGE" && zip -qry "$IPA_STAGE/PhoneView.ipa" Payload)
+            unzip -l "$IPA_STAGE/PhoneView.ipa"
             cp "$IPA_STAGE/PhoneView.ipa" dist-ipa/PhoneView.ipa
             rm -rf "$IPA_STAGE"
           else
-            echo "ERROR: PhoneView.app not found for IPA packaging" >&2
+            echo "ERROR: Staged PhoneView.app with Info.plist not found" >&2
+            find .theos/_ -maxdepth 6 || true
             exit 1
           fi
 
