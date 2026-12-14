@@ -1,6 +1,7 @@
 // ios-tweak/src/app/PVAppServer.m
 #import "PVAppServer.h"
 #import "../common/PVProtocol.h"
+#import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <Photos/Photos.h>
 #import <UIKit/UIKit.h>
@@ -15,6 +16,8 @@
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+
+#define PV_BROADCAST_BRIDGE_PORT 27185
 
 @interface PVAppUpload : NSObject
 @property (nonatomic, copy) NSString *transferId;
@@ -40,9 +43,46 @@
 }
 @end
 
+@interface PVAppClientConn : NSObject
+@property (nonatomic, assign) int fd;
+@property (nonatomic, assign) volatile BOOL active;
+@property (nonatomic, strong) NSLock *sendLock;
+@end
+
+@implementation PVAppClientConn
+- (instancetype)initWithFD:(int)fd {
+    self = [super init];
+    if (self) {
+        _fd = fd;
+        _active = YES;
+        _sendLock = [NSLock new];
+    }
+    return self;
+}
+- (BOOL)sendPacket:(NSData *)pkt {
+    if (!_active || _fd < 0 || !pkt) return NO;
+    [_sendLock lock];
+    BOOL ok = (_fd >= 0) && PVSendAll(_fd, pkt.bytes, pkt.length);
+    [_sendLock unlock];
+    if (!ok) _active = NO;
+    return ok;
+}
+- (void)closeConn {
+    _active = NO;
+    [_sendLock lock];
+    if (_fd >= 0) {
+        shutdown(_fd, SHUT_RDWR);
+        close(_fd);
+        _fd = -1;
+    }
+    [_sendLock unlock];
+}
+@end
+
 @interface PVAppServer ()
 @property (nonatomic, assign) int listenFD;
 @property (nonatomic, assign) int udpFD;
+@property (nonatomic, assign) int bridgeFD;
 @property (nonatomic, assign) uint16_t port;
 @property (nonatomic, assign, readwrite) BOOL running;
 @property (nonatomic, copy, readwrite) NSString *localStagingDir;
@@ -50,13 +90,15 @@
 @property (nonatomic, assign) NSInteger targetFPS;
 @property (nonatomic, assign) CGFloat streamScale;
 @property (nonatomic, assign) CGFloat jpegQuality;
+@property (nonatomic, assign) CFAbsoluteTime lastBroadcastFrameTime;
 @property (nonatomic, strong) dispatch_queue_t ioQueue;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, PVAppUpload *> *transfers;
 @property (nonatomic, assign) NSInteger lastClipCount;
 @property (nonatomic, copy) NSString *lastClipText;
-@property (nonatomic, strong) NSMutableArray<NSNumber *> *clientFDs;
+@property (nonatomic, strong) NSMutableArray<PVAppClientConn *> *clients;
 @property (nonatomic, strong) NSLock *clientsLock;
 @property (nonatomic, strong) NSTimer *clipTimer;
+@property (nonatomic, strong) AVAudioPlayer *silentPlayer;
 @end
 
 @implementation PVAppServer
@@ -66,13 +108,13 @@
     if (self) {
         _listenFD = -1;
         _udpFD = -1;
-        // High-clarity defaults tailored for @3x Super Retina screens like iPhone XS Max (1242x2688)
-        _targetFPS = 12;
+        _bridgeFD = -1;
+        _targetFPS = 15;
         _streamScale = 0.75;
         _jpegQuality = 0.88;
         _ioQueue = dispatch_queue_create("com.phoneview.app.io", DISPATCH_QUEUE_SERIAL);
         _transfers = [NSMutableDictionary dictionary];
-        _clientFDs = [NSMutableArray array];
+        _clients = [NSMutableArray array];
         _clientsLock = [NSLock new];
         _lastClipCount = -1;
         _lastClipText = @"";
@@ -85,6 +127,57 @@
 
 - (void)dealloc {
     [self stop];
+}
+
+- (BOOL)broadcastActive {
+    return (CFAbsoluteTimeGetCurrent() - _lastBroadcastFrameTime) < 1.5;
+}
+
+- (NSData *)silentWavData {
+    // 0.2s mono 8kHz 16-bit PCM silence (3244 bytes total) so iOS keeps background relay alive silently
+    uint32_t samples = 1600;
+    uint32_t dataBytes = samples * 2;
+    uint32_t riffSize = 36 + dataBytes;
+    NSMutableData *wav = [NSMutableData dataWithCapacity:44 + dataBytes];
+    [wav appendBytes:"RIFF" length:4];
+    [wav appendBytes:&riffSize length:4];
+    [wav appendBytes:"WAVEfmt " length:8];
+    uint32_t fmtSize = 16;
+    uint16_t pcm = 1, ch = 1, blkAlign = 2, bits = 16;
+    uint32_t rate = 8000, byteRate = 16000;
+    [wav appendBytes:&fmtSize length:4];
+    [wav appendBytes:&pcm length:2];
+    [wav appendBytes:&ch length:2];
+    [wav appendBytes:&rate length:4];
+    [wav appendBytes:&byteRate length:4];
+    [wav appendBytes:&blkAlign length:2];
+    [wav appendBytes:&bits length:2];
+    [wav appendBytes:"data" length:4];
+    [wav appendBytes:&dataBytes length:4];
+    [wav increaseLengthBy:dataBytes];
+    return wav;
+}
+
+- (void)startBackgroundAudioKeepAlive {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            AVAudioSession *sess = [AVAudioSession sharedInstance];
+            [sess setCategory:AVAudioSessionCategoryPlayback
+                  withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                        error:nil];
+            [sess setActive:YES error:nil];
+            if (!self.silentPlayer) {
+                self.silentPlayer = [[AVAudioPlayer alloc] initWithData:[self silentWavData] error:nil];
+                self.silentPlayer.numberOfLoops = -1;
+                self.silentPlayer.volume = 0.0f;
+                [self.silentPlayer prepareToPlay];
+            }
+            if (!self.silentPlayer.isPlaying) {
+                [self.silentPlayer play];
+            }
+        } @catch (NSException *ex) {
+        }
+    });
 }
 
 - (NSString *)machineString {
@@ -125,9 +218,71 @@
 
 - (NSInteger)connectedClients {
     [_clientsLock lock];
-    NSInteger c = (NSInteger)_clientFDs.count;
+    NSInteger c = (NSInteger)_clients.count;
     [_clientsLock unlock];
     return c;
+}
+
+- (void)broadcastPacketToPC:(NSData *)pkt {
+    if (!pkt) return;
+    [_clientsLock lock];
+    NSArray<PVAppClientConn *> *copy = [_clients copy];
+    [_clientsLock unlock];
+    for (PVAppClientConn *conn in copy) {
+        [conn sendPacket:pkt];
+    }
+}
+
+- (void)startBroadcastBridgeListener {
+    _bridgeFD = socket(AF_INET, SOCK_STREAM, 0);
+    if (_bridgeFD < 0) return;
+    int yes = 1;
+    setsockopt(_bridgeFD, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(PV_BROADCAST_BRIDGE_PORT);
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    if (bind(_bridgeFD, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(_bridgeFD, 4) != 0) {
+        close(_bridgeFD);
+        _bridgeFD = -1;
+        return;
+    }
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        while (self.running && self.bridgeFD >= 0) {
+            int efd = accept(self.bridgeFD, NULL, NULL);
+            if (efd < 0) {
+                usleep(50000);
+                continue;
+            }
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+                while (self.running) {
+                    BOOL ok = YES;
+                    @autoreleasepool {
+                        uint32_t netLen = 0;
+                        if (!PVRecvAll(efd, &netLen, 4)) { ok = NO; }
+                        else {
+                            uint32_t bodyLen = ntohl(netLen);
+                            if (bodyLen == 0 || bodyLen > PV_MAX_PACKET_SIZE) { ok = NO; }
+                            else {
+                                NSMutableData *pkt = [NSMutableData dataWithLength:4 + bodyLen];
+                                if (!pkt || !PVRecvAll(efd, (uint8_t *)pkt.mutableBytes + 4, bodyLen)) {
+                                    ok = NO;
+                                } else {
+                                    memcpy(pkt.mutableBytes, &netLen, 4);
+                                    self.lastBroadcastFrameTime = CFAbsoluteTimeGetCurrent();
+                                    [self broadcastPacketToPC:pkt];
+                                }
+                            }
+                        }
+                    }
+                    if (!ok) break;
+                }
+                close(efd);
+            });
+        }
+    });
 }
 
 - (BOOL)startOnPort:(uint16_t)port {
@@ -158,6 +313,8 @@
 
     _running = YES;
     [self startUDP];
+    [self startBroadcastBridgeListener];
+    [self startBackgroundAudioKeepAlive];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
         int u = socket(AF_INET, SOCK_DGRAM, 0);
@@ -190,9 +347,8 @@
                 usleep(50000);
                 continue;
             }
-            int nd = 1;
+            int nd = 1, ns = 1;
             setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nd, sizeof(nd));
-            int ns = 1;
             setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &ns, sizeof(ns));
             [self handleClient:cfd];
         }
@@ -241,13 +397,7 @@
     NSString *txt = pb.string;
     if (!txt.length || [txt isEqualToString:_lastClipText]) return;
     _lastClipText = txt;
-    NSData *pkt = PVEncodeJSONPacket(PVMsgClipboardSync, @{ @"text": txt });
-    [_clientsLock lock];
-    NSArray *copy = [_clientFDs copy];
-    [_clientsLock unlock];
-    for (NSNumber *n in copy) {
-        PVSendAll(n.intValue, pkt.bytes, pkt.length);
-    }
+    [self broadcastPacketToPC:PVEncodeJSONPacket(PVMsgClipboardSync, @{ @"text": txt })];
 }
 
 - (UIWindow *)activeAppWindow {
@@ -277,7 +427,6 @@
             if (bounds.width < 1.0 || bounds.height < 1.0) return;
 
             CGFloat nativeScale = win.screen.scale > 0 ? win.screen.scale : [UIScreen mainScreen].scale;
-            // On @3x XS Max: scale=1.0 -> 3.0x (1242x2688), scale=0.75 -> 2.25x (931x2016), scale=0.5 -> 1.5x (621x1344)
             CGFloat renderScale = fmax(1.25, fmin(nativeScale, nativeScale * scReq));
 
             UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
@@ -353,46 +502,38 @@
 }
 
 - (void)handleClient:(int)cfd {
-    NSLock *sendLock = [NSLock new];
-    __block volatile BOOL active = YES;
-    NSNumber *fdObj = @(cfd);
+    PVAppClientConn *conn = [[PVAppClientConn alloc] initWithFD:cfd];
     [_clientsLock lock];
-    [_clientFDs addObject:fdObj];
+    [_clients addObject:conn];
     [_clientsLock unlock];
 
-    BOOL (^sendPkt)(NSData *) = ^BOOL(NSData *pkt) {
-        if (!active || !pkt) return NO;
-        [sendLock lock];
-        BOOL ok = PVSendAll(cfd, pkt.bytes, pkt.length);
-        [sendLock unlock];
-        if (!ok) active = NO;
-        return ok;
-    };
-
-    sendPkt(PVEncodeJSONPacket(PVMsgHelloInfo, [self helloInfo]));
+    [conn sendPacket:PVEncodeJSONPacket(PVMsgHelloInfo, [self helloInfo])];
     UIScreen *scr = [UIScreen mainScreen];
     NSString *modeMsg = [NSString stringWithFormat:@"ESign Mode (%@ @%.0fx %ldx%ld)",
                          [self machineString], scr.scale,
                          (long)scr.nativeBounds.size.width, (long)scr.nativeBounds.size.height];
-    sendPkt(PVEncodeJSONPacket(PVMsgStatusLog, @{ @"message": modeMsg }));
+    [conn sendPacket:PVEncodeJSONPacket(PVMsgStatusLog, @{ @"message": modeMsg })];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        while (self.running && active) {
+        while (self.running && conn.active) {
             NSInteger fps = MAX(1, MIN(30, self.targetFPS));
             useconds_t intervalUs = (useconds_t)(1000000 / fps);
             CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-            @autoreleasepool {
-                uint16_t w = 0, h = 0;
-                NSData *jpg = [self captureAppWindowJPEGWidth:&w height:&h];
-                if (jpg.length > 0 && w > 0 && h > 0) {
-                    NSMutableData *payload = [NSMutableData dataWithCapacity:5 + jpg.length];
-                    uint8_t ori = 1;
-                    uint16_t nw = htons(w), nh = htons(h);
-                    [payload appendBytes:&ori length:1];
-                    [payload appendBytes:&nw length:2];
-                    [payload appendBytes:&nh length:2];
-                    [payload appendData:jpg];
-                    if (!sendPkt(PVEncodePacket(PVMsgVideoFrame, payload))) break;
+            // When ReplayKit Broadcast is streaming whole-screen frames, skip capturing app-only fallback
+            if (!self.broadcastActive) {
+                @autoreleasepool {
+                    uint16_t w = 0, h = 0;
+                    NSData *jpg = [self captureAppWindowJPEGWidth:&w height:&h];
+                    if (jpg.length > 0 && w > 0 && h > 0) {
+                        NSMutableData *payload = [NSMutableData dataWithCapacity:5 + jpg.length];
+                        uint8_t ori = 1;
+                        uint16_t nw = htons(w), nh = htons(h);
+                        [payload appendBytes:&ori length:1];
+                        [payload appendBytes:&nw length:2];
+                        [payload appendBytes:&nh length:2];
+                        [payload appendData:jpg];
+                        if (![conn sendPacket:PVEncodePacket(PVMsgVideoFrame, payload)]) break;
+                    }
                 }
             }
             useconds_t spentUs = (useconds_t)((CFAbsoluteTimeGetCurrent() - t0) * 1000000.0);
@@ -405,7 +546,7 @@
     });
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        while (self.running && active) {
+        while (self.running && conn.active) {
             BOOL ok = YES;
             @autoreleasepool {
                 uint32_t netLen = 0;
@@ -423,18 +564,16 @@
                             if (!buf || !PVRecvAll(cfd, buf.mutableBytes, payloadLen)) ok = NO;
                             else payload = buf;
                         }
-                        if (ok) [self processMsg:msgType payload:payload sendPkt:sendPkt];
+                        if (ok) [self processMsg:msgType payload:payload conn:conn];
                     }
                 }
             }
             if (!ok) break;
         }
-        active = NO;
         [self.clientsLock lock];
-        [self.clientFDs removeObject:fdObj];
+        [self.clients removeObject:conn];
         [self.clientsLock unlock];
-        shutdown(cfd, SHUT_RDWR);
-        close(cfd);
+        [conn closeConn];
     });
 }
 
@@ -458,10 +597,10 @@
     return hex;
 }
 
-- (void)processMsg:(uint8_t)msgType payload:(NSData *)payload sendPkt:(BOOL (^)(NSData *))sendPkt {
+- (void)processMsg:(uint8_t)msgType payload:(NSData *)payload conn:(PVAppClientConn *)conn {
     switch (msgType) {
         case PVMsgPing:
-            sendPkt(PVEncodePacket(PVMsgPong, payload));
+            [conn sendPacket:PVEncodePacket(PVMsgPong, payload)];
             break;
         case PVMsgStreamConfig: {
             NSDictionary *d = PVDecodeJSON(payload);
@@ -500,7 +639,7 @@
                         [NSString stringWithFormat:@"%lld_%@", (long long)([[NSDate date] timeIntervalSince1970] * 1000.0), fname]];
                     int fd = open(dest.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0644);
                     if (fd < 0) {
-                        sendPkt(PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"error", @"message": @"Cannot create file in Documents" }));
+                        [conn sendPacket:PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"error", @"message": @"Cannot create file in Documents" })];
                         return;
                     }
                     PVAppUpload *up = [PVAppUpload new];
@@ -540,23 +679,23 @@
                 @autoreleasepool {
                     PVAppUpload *up = self.transfers[tid];
                     if (!up) {
-                        sendPkt(PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"error", @"message": @"Unknown transfer" }));
+                        [conn sendPacket:PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"error", @"message": @"Unknown transfer" })];
                         return;
                     }
                     [self.transfers removeObjectForKey:tid];
                     if (up.fd >= 0) { fsync(up.fd); close(up.fd); up.fd = -1; }
                     if (up.expectedSize > 0 && up.receivedSize != up.expectedSize) {
                         [[NSFileManager defaultManager] removeItemAtPath:up.filePath error:nil];
-                        sendPkt(PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"error", @"message": @"Size mismatch" }));
+                        [conn sendPacket:PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"error", @"message": @"Size mismatch" })];
                         return;
                     }
                     if (up.expectedSha256.length == 64 && ![[self sha256File:up.filePath] isEqualToString:up.expectedSha256.lowercaseString]) {
                         [[NSFileManager defaultManager] removeItemAtPath:up.filePath error:nil];
-                        sendPkt(PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"error", @"message": @"SHA-256 mismatch" }));
+                        [conn sendPacket:PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"error", @"message": @"SHA-256 mismatch" })];
                         return;
                     }
                     if (!up.saveToPhotos) {
-                        sendPkt(PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"saved", @"path": up.filePath, @"message": @"Saved to app Documents" }));
+                        [conn sendPacket:PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"saved", @"path": up.filePath, @"message": @"Saved to app Documents" })];
                         if (self.onEvent) dispatch_async(dispatch_get_main_queue(), self.onEvent);
                         return;
                     }
@@ -570,9 +709,9 @@
                         @autoreleasepool {
                             if (success) {
                                 [[NSFileManager defaultManager] removeItemAtPath:fp error:nil];
-                                sendPkt(PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"saved", @"asset_id": lid, @"message": @"Imported to Photos Camera Roll" }));
+                                [conn sendPacket:PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"saved", @"asset_id": lid, @"message": @"Imported to Photos Camera Roll" })];
                             } else {
-                                sendPkt(PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"error", @"path": fp, @"message": error.localizedDescription ?: @"Photos permission denied (kept in Documents)" }));
+                                [conn sendPacket:PVEncodeJSONPacket(PVMsgVideoPushAck, @{ @"transfer_id": tid, @"status": @"error", @"path": fp, @"message": error.localizedDescription ?: @"Photos permission denied (kept in Documents)" })];
                             }
                             if (self.onEvent) dispatch_async(dispatch_get_main_queue(), self.onEvent);
                         }
@@ -591,9 +730,12 @@
     dispatch_async(dispatch_get_main_queue(), ^{
         [self.clipTimer invalidate];
         self.clipTimer = nil;
+        [self.silentPlayer stop];
+        self.silentPlayer = nil;
     });
     if (_listenFD >= 0) { close(_listenFD); _listenFD = -1; }
     if (_udpFD >= 0) { close(_udpFD); _udpFD = -1; }
+    if (_bridgeFD >= 0) { close(_bridgeFD); _bridgeFD = -1; }
 }
 
 @end

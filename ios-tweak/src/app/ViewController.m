@@ -2,6 +2,7 @@
 #import "ViewController.h"
 #import "PVAppServer.h"
 #import <Photos/Photos.h>
+#import <ReplayKit/ReplayKit.h>
 #import <AVKit/AVKit.h>
 #import <ifaddrs.h>
 #import <arpa/inet.h>
@@ -15,6 +16,7 @@
 @property (nonatomic, strong) UILabel *photosLabel;
 @property (nonatomic, strong) UILabel *listHeaderLabel;
 @property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) RPSystemBroadcastPickerView *broadcastPicker;
 @property (nonatomic, strong) NSArray<NSString *> *videoFiles;
 @property (nonatomic, copy) NSString *activeVideoDir;
 @property (nonatomic, strong) PVAppServer *appServer;
@@ -83,6 +85,32 @@
     [permBtn addTarget:self action:@selector(requestPhotosPerm) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:permBtn];
 
+    UIView *bcRow = [UIView new];
+    bcRow.translatesAutoresizingMaskIntoConstraints = NO;
+    bcRow.backgroundColor = [UIColor colorWithRed:0.09 green:0.55 blue:0.42 alpha:1.0];
+    bcRow.layer.cornerRadius = 10;
+    [card addSubview:bcRow];
+
+    UILabel *bcLabel = [UILabel new];
+    bcLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    bcLabel.text = @"Share Full Screen (Ngoài App / ReplayKit)";
+    bcLabel.textColor = [UIColor whiteColor];
+    bcLabel.font = [UIFont boldSystemFontOfSize:13];
+    bcLabel.userInteractionEnabled = NO;
+    [bcRow addSubview:bcLabel];
+
+    self.broadcastPicker = [[RPSystemBroadcastPickerView alloc] initWithFrame:CGRectMake(0, 0, 320, 40)];
+    self.broadcastPicker.translatesAutoresizingMaskIntoConstraints = NO;
+    self.broadcastPicker.preferredExtension = @"com.phoneview.app.broadcast";
+    self.broadcastPicker.showsMicrophoneButton = NO;
+    for (UIView *sub in self.broadcastPicker.subviews) {
+        if ([sub isKindOfClass:[UIButton class]]) {
+            UIButton *b = (UIButton *)sub;
+            b.tintColor = [UIColor whiteColor];
+        }
+    }
+    [bcRow addSubview:self.broadcastPicker];
+
     UILabel *listHeader = [UILabel new];
     listHeader.translatesAutoresizingMaskIntoConstraints = NO;
     listHeader.text = @"Saved Videos (App Sandbox / Photos)";
@@ -120,7 +148,21 @@
         [permBtn.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
         [permBtn.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
         [permBtn.heightAnchor constraintEqualToConstant:40],
-        [permBtn.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
+
+        [bcRow.topAnchor constraintEqualToAnchor:permBtn.bottomAnchor constant:10],
+        [bcRow.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [bcRow.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [bcRow.heightAnchor constraintEqualToConstant:42],
+        [bcRow.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
+
+        [bcLabel.leadingAnchor constraintEqualToAnchor:bcRow.leadingAnchor constant:14],
+        [bcLabel.centerYAnchor constraintEqualToAnchor:bcRow.centerYAnchor],
+        [bcLabel.trailingAnchor constraintLessThanOrEqualToAnchor:bcRow.trailingAnchor constant:-48],
+
+        [self.broadcastPicker.topAnchor constraintEqualToAnchor:bcRow.topAnchor],
+        [self.broadcastPicker.bottomAnchor constraintEqualToAnchor:bcRow.bottomAnchor],
+        [self.broadcastPicker.leadingAnchor constraintEqualToAnchor:bcRow.leadingAnchor],
+        [self.broadcastPicker.trailingAnchor constraintEqualToAnchor:bcRow.trailingAnchor],
 
         [listHeader.topAnchor constraintEqualToAnchor:card.bottomAnchor constant:18],
         [listHeader.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:18],
@@ -169,7 +211,8 @@
     BOOL daemonAlive = NO;
     if (self.appServer.running) {
         // Keep in-app ESign server running; never probe 127.0.0.1:27183 against ourselves!
-        self.statusLabel.text = [NSString stringWithFormat:@"ESign App Mode: ONLINE (%ld connected)", (long)self.appServer.connectedClients];
+        NSString *bcStr = self.appServer.broadcastActive ? @" • Full Screen LIVE" : @"";
+        self.statusLabel.text = [NSString stringWithFormat:@"ESign Mode: ONLINE (%ld connected%@)", (long)self.appServer.connectedClients, bcStr];
         self.statusLabel.textColor = [UIColor colorWithRed:0.38 green:0.75 blue:1.0 alpha:1.0];
     } else {
         daemonAlive = [self isDaemonAlive];
@@ -177,7 +220,7 @@
             self.statusLabel.text = @"RootHide Daemon: ONLINE (Port 27183)";
             self.statusLabel.textColor = [UIColor colorWithRed:0.3 green:0.9 blue:0.5 alpha:1.0];
         } else if ([self.appServer startOnPort:27183]) {
-            self.statusLabel.text = [NSString stringWithFormat:@"ESign App Mode: ONLINE (%ld connected)", (long)self.appServer.connectedClients];
+            self.statusLabel.text = [NSString stringWithFormat:@"ESign Mode: ONLINE (%ld connected)", (long)self.appServer.connectedClients];
             self.statusLabel.textColor = [UIColor colorWithRed:0.38 green:0.75 blue:1.0 alpha:1.0];
         } else {
             NSString *err = self.appServer.lastError.length ? self.appServer.lastError : @"Check Local Network permission";

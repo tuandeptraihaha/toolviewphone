@@ -4,6 +4,7 @@
 @interface PVAppServer : NSObject
 
 @property (nonatomic, assign, readonly) BOOL running;
+@property (nonatomic, assign, readonly) BOOL broadcastActive;
 @property (nonatomic, assign, readonly) NSInteger connectedClients;
 @property (nonatomic, copy, readonly) NSString *localStagingDir;
 @property (nonatomic, copy, readonly) NSString *lastError;

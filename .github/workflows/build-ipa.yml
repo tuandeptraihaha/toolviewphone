@@ -5,6 +5,7 @@ on:
     branches: [ main, master ]
     paths:
       - 'ios-tweak/src/app/**'
+      - 'ios-tweak/src/broadcast/**'
       - '.github/workflows/build-ipa.yml'
   workflow_dispatch:
 
@@ -30,15 +31,17 @@ jobs:
           git clone --depth=1 https://github.com/theos/sdks.git "${{ runner.temp }}/sdks"
           ls -la "${{ runner.temp }}/sdks"
 
-      - name: Compile PhoneView.app and package PhoneView.ipa
+      - name: Compile PhoneView.ipa and PhoneView-Broadcast.ipa
         working-directory: ios-tweak
         run: |
           SDK="${{ runner.temp }}/sdks/iPhoneOS16.5.sdk"
-          STAGE="$(mktemp -d)"
-          mkdir -p "$STAGE/Payload/PhoneView.app" dist-ipa
-
           LD64_BIN="$(command -v ld64.lld || command -v ld64.lld-18 || true)"
           echo "Using ld64: $LD64_BIN"
+          mkdir -p dist-ipa
+
+          # 1. Build standalone single-bundle PhoneView.ipa (100% compatible with any ESign cert)
+          STAGE1="$(mktemp -d)"
+          mkdir -p "$STAGE1/Payload/PhoneView.app"
           clang -target arm64-apple-ios14.0 \
             -isysroot "$SDK" \
             -F"$SDK/System/Library/Frameworks" \
@@ -57,37 +60,65 @@ jobs:
             -framework Photos \
             -framework AVKit \
             -framework AVFoundation \
+            -framework ReplayKit \
             src/app/main.m src/app/AppDelegate.m src/app/ViewController.m src/app/PVAppServer.m \
-            -o "$STAGE/Payload/PhoneView.app/PhoneView"
+            -o "$STAGE1/Payload/PhoneView.app/PhoneView"
+          chmod 0755 "$STAGE1/Payload/PhoneView.app/PhoneView"
+          python3 -c "import plistlib; pl=plistlib.load(open('src/app/Info.plist','rb')); plistlib.dump(pl, open('${STAGE1}/Payload/PhoneView.app/Info.plist','wb'), fmt=plistlib.FMT_BINARY)"
+          (cd "$STAGE1" && zip -qry "$STAGE1/PhoneView.ipa" Payload)
+          cp "$STAGE1/PhoneView.ipa" dist-ipa/PhoneView.ipa
 
-          chmod 0755 "$STAGE/Payload/PhoneView.app/PhoneView"
-          file "$STAGE/Payload/PhoneView.app/PhoneView"
+          # 2. Build PhoneView-Broadcast.ipa (adds PlugIns/PhoneViewBroadcast.appex for ReplayKit whole-screen mirroring)
+          mkdir -p "$STAGE1/Payload/PhoneView.app/PlugIns/PhoneViewBroadcast.appex"
+          clang -target arm64-apple-ios14.0 \
+            -isysroot "$SDK" \
+            -F"$SDK/System/Library/Frameworks" \
+            -L"$SDK/usr/lib" \
+            -fobjc-arc -fapplication-extension -O2 -Wall \
+            -Isrc/common \
+            --ld-path="$LD64_BIN" \
+            -Wl,-arch,arm64 \
+            -Wl,-platform_version,ios,14.0,16.5 \
+            -Wl,-syslibroot,"$SDK" \
+            -Wl,-e,_NSExtensionMain \
+            -lobjc -lSystem \
+            -framework CoreFoundation \
+            -framework CoreGraphics \
+            -framework CoreImage \
+            -framework CoreMedia \
+            -framework CoreVideo \
+            -framework ImageIO \
+            -framework Foundation \
+            -framework ReplayKit \
+            src/broadcast/PVBroadcastHandler.m \
+            -o "$STAGE1/Payload/PhoneView.app/PlugIns/PhoneViewBroadcast.appex/PhoneViewBroadcast"
+          chmod 0755 "$STAGE1/Payload/PhoneView.app/PlugIns/PhoneViewBroadcast.appex/PhoneViewBroadcast"
+          python3 -c "import plistlib; pl=plistlib.load(open('src/broadcast/Info.plist','rb')); plistlib.dump(pl, open('${STAGE1}/Payload/PhoneView.app/PlugIns/PhoneViewBroadcast.appex/Info.plist','wb'), fmt=plistlib.FMT_BINARY)"
+          (cd "$STAGE1" && zip -qry "$STAGE1/PhoneView-Broadcast.ipa" Payload)
+          python3 -m zipfile -l "$STAGE1/PhoneView-Broadcast.ipa"
+          cp "$STAGE1/PhoneView-Broadcast.ipa" dist-ipa/PhoneView-Broadcast.ipa
+          rm -rf "$STAGE1"
 
-          python3 -c "import plistlib; pl=plistlib.load(open('src/app/Info.plist','rb')); plistlib.dump(pl, open('${STAGE}/Payload/PhoneView.app/Info.plist','wb'), fmt=plistlib.FMT_BINARY)"
-          (cd "$STAGE" && zip -qry "$STAGE/PhoneView.ipa" Payload)
-          python3 -m zipfile -l "$STAGE/PhoneView.ipa"
-          cp "$STAGE/PhoneView.ipa" dist-ipa/PhoneView.ipa
-          rm -rf "$STAGE"
-
-      - name: Update PhoneView.ipa on gh-pages and Pages artifact
+      - name: Update IPAs on gh-pages and Pages artifact
         run: |
           rm -rf site-gh
           git clone --depth=1 -b gh-pages "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" site-gh || mkdir -p site-gh
           cp -f ios-tweak/dist-ipa/PhoneView.ipa site-gh/PhoneView.ipa
+          cp -f ios-tweak/dist-ipa/PhoneView-Broadcast.ipa site-gh/PhoneView-Broadcast.ipa
           cd site-gh
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add PhoneView.ipa
+          git add PhoneView.ipa PhoneView-Broadcast.ipa
           if ! git diff --cached --quiet; then
-            git commit -m "Update PhoneView.ipa (${{ github.sha }})"
+            git commit -m "Update PhoneView.ipa & PhoneView-Broadcast.ipa (${{ github.sha }})"
             git push origin HEAD:gh-pages
           fi
 
-      - name: Upload .ipa artifact
+      - name: Upload .ipa artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: phoneview-ipa
-          path: ios-tweak/dist-ipa/PhoneView.ipa
+          name: phoneview-ipas
+          path: ios-tweak/dist-ipa/*.ipa
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
