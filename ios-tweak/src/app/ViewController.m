@@ -1,5 +1,6 @@
 // ios-tweak/src/app/ViewController.m
 #import "ViewController.h"
+#import "PVAppServer.h"
 #import <Photos/Photos.h>
 #import <AVKit/AVKit.h>
 #import <ifaddrs.h>
@@ -14,6 +15,8 @@
 @property (nonatomic, strong) UILabel *photosLabel;
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) NSArray<NSString *> *videoFiles;
+@property (nonatomic, copy) NSString *activeVideoDir;
+@property (nonatomic, strong) PVAppServer *appServer;
 @property (nonatomic, strong) NSTimer *pollTimer;
 @end
 
@@ -23,6 +26,13 @@
     [super viewDidLoad];
     self.title = @"PhoneView Connect";
     self.view.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.11 alpha:1.0];
+    [UIApplication sharedApplication].idleTimerDisabled = YES;
+
+    self.appServer = [PVAppServer new];
+    __weak typeof(self) weakSelf = self;
+    self.appServer.onEvent = ^{
+        [weakSelf refreshState];
+    };
 
     [self setupUI];
     [self refreshState];
@@ -151,10 +161,25 @@
 }
 
 - (void)refreshState {
-    BOOL alive = [self isDaemonAlive];
-    self.statusLabel.text = alive ? @"Daemon: ONLINE (Port 27183)" : @"Daemon: OFFLINE (Respring / Reload LaunchDaemon)";
-    self.statusLabel.textColor = alive ? [UIColor colorWithRed:0.3 green:0.9 blue:0.5 alpha:1.0]
-                                       : [UIColor colorWithRed:1.0 green:0.4 blue:0.4 alpha:1.0];
+    BOOL daemonAlive = [self isDaemonAlive];
+    if (daemonAlive) {
+        if (self.appServer.running) {
+            [self.appServer stop];
+        }
+        self.statusLabel.text = @"RootHide Daemon: ONLINE (Port 27183)";
+        self.statusLabel.textColor = [UIColor colorWithRed:0.3 green:0.9 blue:0.5 alpha:1.0];
+    } else {
+        if (!self.appServer.running) {
+            [self.appServer startOnPort:27183];
+        }
+        if (self.appServer.running) {
+            self.statusLabel.text = @"ESign App Mode: ONLINE (Video Push + Clipboard)";
+            self.statusLabel.textColor = [UIColor colorWithRed:0.38 green:0.75 blue:1.0 alpha:1.0];
+        } else {
+            self.statusLabel.text = @"Service: OFFLINE (Check Local Network)";
+            self.statusLabel.textColor = [UIColor colorWithRed:1.0 green:0.4 blue:0.4 alpha:1.0];
+        }
+    }
 
     self.ipLabel.text = [NSString stringWithFormat:@"Wi-Fi: %@:27183\nUSB: Plug Lightning/USB-C cable to PC", [self wifiIPAddress]];
 
@@ -162,8 +187,10 @@
     NSString *stStr = (st == PHAuthorizationStatusAuthorized || st == PHAuthorizationStatusLimited) ? @"Authorized" : @"Not Authorized";
     self.photosLabel.text = [NSString stringWithFormat:@"Photos Camera Roll Access: %@", stStr];
 
-    NSString *dir = @"/var/mobile/Media/DCIM/PhoneView";
-    NSArray *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil] ?: @[];
+    NSString *dcimDir = @"/var/mobile/Media/DCIM/PhoneView";
+    BOOL useDCIM = daemonAlive && [[NSFileManager defaultManager] isReadableFileAtPath:dcimDir];
+    self.activeVideoDir = useDCIM ? dcimDir : self.appServer.localStagingDir;
+    NSArray *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:self.activeVideoDir error:nil] ?: @[];
     self.videoFiles = [[items sortedArrayUsingSelector:@selector(compare:)] reverseObjectEnumerator].allObjects;
     [self.tableView reloadData];
 }
@@ -196,7 +223,8 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSString *path = [@"/var/mobile/Media/DCIM/PhoneView" stringByAppendingPathComponent:self.videoFiles[indexPath.row]];
+    NSString *dir = self.activeVideoDir ?: self.appServer.localStagingDir;
+    NSString *path = [dir stringByAppendingPathComponent:self.videoFiles[indexPath.row]];
     AVPlayer *player = [AVPlayer playerWithURL:[NSURL fileURLWithPath:path]];
     AVPlayerViewController *vc = [AVPlayerViewController new];
     vc.player = player;

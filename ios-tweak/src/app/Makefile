@@ -4,7 +4,7 @@ include $(THEOS)/makefiles/common.mk
 
 APPLICATION_NAME = PhoneView
 
-PhoneView_FILES = main.m AppDelegate.m ViewController.m
+PhoneView_FILES = main.m AppDelegate.m ViewController.m PVAppServer.m
 PhoneView_FRAMEWORKS = UIKit Foundation Photos AVKit AVFoundation
 PhoneView_CFLAGS = -fobjc-arc
 PhoneView_CODESIGN_FLAGS = -S$(abspath ../../PhoneView.entitlements)

@@ -30,16 +30,34 @@ jobs:
           rm -rf "$THEOS_DIR/sdks"
           git clone --depth=1 https://github.com/theos/sdks.git "$THEOS_DIR/sdks"
 
-      - name: Build Rootless & Rootful .deb packages
+      - name: Build Rootless & Rootful .deb packages and ESign .ipa
         working-directory: ios-tweak
         env:
           THEOS: ${{ runner.temp }}/theos
         run: |
-          mkdir -p dist-debs
+          mkdir -p dist-debs dist-ipa
           # Rootless (Dopamine / palera1n rootless - iphoneos-arm64)
           make clean || true
           make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
           cp packages/*.deb dist-debs/
+
+          # Package standalone ESign/TrollStore .ipa from compiled PhoneView.app
+          APP_DIR="$(find .theos -maxdepth 6 -name "PhoneView.app" -type d | head -n 1)"
+          if [ -n "$APP_DIR" ] && [ -d "$APP_DIR" ]; then
+            IPA_STAGE="$(mktemp -d)"
+            mkdir -p "$IPA_STAGE/Payload"
+            cp -R "$APP_DIR" "$IPA_STAGE/Payload/PhoneView.app"
+            rm -rf "$IPA_STAGE/Payload/PhoneView.app/_CodeSignature"
+            find "$IPA_STAGE/Payload/PhoneView.app" \( -name ".DS_Store" -o -name "._*" \) -delete || true
+            printf '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict/></plist>\n' > "$IPA_STAGE/empty.plist"
+            ldid -S"$IPA_STAGE/empty.plist" "$IPA_STAGE/Payload/PhoneView.app/PhoneView" || true
+            (cd "$IPA_STAGE" && zip -qry "$IPA_STAGE/PhoneView.ipa" Payload)
+            cp "$IPA_STAGE/PhoneView.ipa" dist-ipa/PhoneView.ipa
+            rm -rf "$IPA_STAGE"
+          else
+            echo "ERROR: PhoneView.app not found for IPA packaging" >&2
+            exit 1
+          fi
 
           # Rootful (checkra1n / unc0ver / palera1n rootful - iphoneos-arm)
           make clean || true
@@ -52,12 +70,19 @@ jobs:
         run: |
           chmod +x repo/build_repo.sh
           ./repo/build_repo.sh ./public ./dist-debs
+          cp -f dist-ipa/PhoneView.ipa ./public/PhoneView.ipa
 
       - name: Upload .deb artifact
         uses: actions/upload-artifact@v4
         with:
           name: phoneview-sileo-debs
           path: ios-tweak/dist-debs/*.deb
+
+      - name: Upload .ipa artifact (ESign / TrollStore)
+        uses: actions/upload-artifact@v4
+        with:
+          name: phoneview-ipa
+          path: ios-tweak/dist-ipa/PhoneView.ipa
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
