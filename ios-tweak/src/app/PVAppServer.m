@@ -53,7 +53,6 @@
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *clientFDs;
 @property (nonatomic, strong) NSLock *clientsLock;
 @property (nonatomic, strong) NSTimer *clipTimer;
-@property (nonatomic, strong) NSNetService *netService;
 @end
 
 @implementation PVAppServer
@@ -148,11 +147,23 @@
     _running = YES;
     [self startUDP];
 
-    dispatch_async(dispatch_get_main_queue(), ^{
-        // Publishing Bonjour service prompts iOS Local Network permission immediately on non-jailbroken iOS 14+
-        self.netService = [[NSNetService alloc] initWithDomain:@"local." type:@"_phoneview._tcp." name:[UIDevice currentDevice].name port:self.port];
-        [self.netService publish];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+        // Sending 1 multicast/broadcast UDP probe triggers iOS Local Network permission immediately without deprecated NSNetService
+        int u = socket(AF_INET, SOCK_DGRAM, 0);
+        if (u >= 0) {
+            int bc = 1;
+            setsockopt(u, SOL_SOCKET, SO_BROADCAST, &bc, sizeof(bc));
+            struct sockaddr_in dst = {0};
+            dst.sin_family = AF_INET;
+            dst.sin_port = htons(self.port);
+            dst.sin_addr.s_addr = inet_addr("224.0.0.251");
+            const char *msg = "PV_READY";
+            sendto(u, msg, strlen(msg), 0, (struct sockaddr *)&dst, sizeof(dst));
+            close(u);
+        }
+    });
 
+    dispatch_async(dispatch_get_main_queue(), ^{
         self.lastClipCount = [UIPasteboard generalPasteboard].changeCount;
         self.lastClipText = [UIPasteboard generalPasteboard].string ?: @"";
         self.clipTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(pollClipboard) userInfo:nil repeats:YES];
@@ -481,8 +492,6 @@
     dispatch_async(dispatch_get_main_queue(), ^{
         [self.clipTimer invalidate];
         self.clipTimer = nil;
-        [self.netService stop];
-        self.netService = nil;
     });
     if (_listenFD >= 0) { close(_listenFD); _listenFD = -1; }
     if (_udpFD >= 0) { close(_udpFD); _udpFD = -1; }

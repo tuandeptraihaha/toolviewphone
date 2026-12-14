@@ -53,12 +53,13 @@ jobs:
           APP_DIR="$(find "$IPA_STAGE/deb" -name "PhoneView.app" -type d | head -n 1)"
           if [ -n "$APP_DIR" ] && [ -f "$APP_DIR/Info.plist" ] && [ -f "$APP_DIR/PhoneView" ]; then
             cp -R "$APP_DIR" "$IPA_STAGE/Payload/PhoneView.app"
-            rm -rf "$IPA_STAGE/Payload/PhoneView.app/_CodeSignature" "$IPA_STAGE/Payload/PhoneView.app/"*.dSYM
+            rm -rf "$IPA_STAGE/Payload/PhoneView.app/_CodeSignature"
+            find "$IPA_STAGE/Payload/PhoneView.app" -name "*.dSYM" -exec rm -rf {} + || true
             find "$IPA_STAGE/Payload/PhoneView.app" \( -name ".DS_Store" -o -name "._*" \) -delete || true
             printf '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict/></plist>\n' > "$IPA_STAGE/empty.plist"
             ldid -S"$IPA_STAGE/empty.plist" "$IPA_STAGE/Payload/PhoneView.app/PhoneView" || true
             (cd "$IPA_STAGE" && zip -qry "$IPA_STAGE/PhoneView.ipa" Payload)
-            unzip -l "$IPA_STAGE/PhoneView.ipa"
+            python3 -m zipfile -l "$IPA_STAGE/PhoneView.ipa"
             cp "$IPA_STAGE/PhoneView.ipa" dist-ipa/PhoneView.ipa
             rm -rf "$IPA_STAGE"
           else
