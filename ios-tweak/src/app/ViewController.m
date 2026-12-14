@@ -13,6 +13,7 @@
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UILabel *ipLabel;
 @property (nonatomic, strong) UILabel *photosLabel;
+@property (nonatomic, strong) UILabel *listHeaderLabel;
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) NSArray<NSString *> *videoFiles;
 @property (nonatomic, copy) NSString *activeVideoDir;
@@ -52,8 +53,11 @@
 
     self.statusLabel = [UILabel new];
     self.statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.statusLabel.font = [UIFont boldSystemFontOfSize:17];
+    self.statusLabel.font = [UIFont boldSystemFontOfSize:16];
     self.statusLabel.textColor = [UIColor whiteColor];
+    self.statusLabel.numberOfLines = 0;
+    self.statusLabel.adjustsFontSizeToFitWidth = YES;
+    self.statusLabel.minimumScaleFactor = 0.75;
     [card addSubview:self.statusLabel];
 
     self.ipLabel = [UILabel new];
@@ -81,9 +85,10 @@
 
     UILabel *listHeader = [UILabel new];
     listHeader.translatesAutoresizingMaskIntoConstraints = NO;
-    listHeader.text = @"Received Videos (DCIM/PhoneView)";
+    listHeader.text = @"Saved Videos (App Sandbox / Photos)";
     listHeader.font = [UIFont boldSystemFontOfSize:14];
     listHeader.textColor = [UIColor lightGrayColor];
+    self.listHeaderLabel = listHeader;
     [self.view addSubview:listHeader];
 
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
@@ -181,7 +186,10 @@
         }
     }
 
-    self.ipLabel.text = [NSString stringWithFormat:@"Wi-Fi: %@:27183\nUSB: Plug Lightning/USB-C cable to PC", [self wifiIPAddress]];
+    UIScreen *scr = [UIScreen mainScreen];
+    self.ipLabel.text = [NSString stringWithFormat:@"Wi-Fi: %@:27183\nDisplay: %dx%d (@%.0fx Super Retina)\nUSB: Plug Lightning/USB-C cable to PC",
+                         [self wifiIPAddress],
+                         (int)scr.nativeBounds.size.width, (int)scr.nativeBounds.size.height, scr.scale];
 
     PHAuthorizationStatus st = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelAddOnly];
     NSString *stStr = (st == PHAuthorizationStatusAuthorized || st == PHAuthorizationStatusLimited) ? @"Authorized" : @"Not Authorized";
@@ -189,6 +197,7 @@
 
     NSString *dcimDir = @"/var/mobile/Media/DCIM/PhoneView";
     BOOL useDCIM = daemonAlive && [[NSFileManager defaultManager] isReadableFileAtPath:dcimDir];
+    self.listHeaderLabel.text = useDCIM ? @"Received Videos (DCIM/PhoneView)" : @"Saved Videos (Documents / Photos)";
     self.activeVideoDir = useDCIM ? dcimDir : self.appServer.localStagingDir;
     NSArray *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:self.activeVideoDir error:nil] ?: @[];
     self.videoFiles = [[items sortedArrayUsingSelector:@selector(compare:)] reverseObjectEnumerator].allObjects;

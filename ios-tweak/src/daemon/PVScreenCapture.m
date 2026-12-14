@@ -106,6 +106,13 @@ typedef CFTypeRef (*PV_MGCopyAnswer)(CFStringRef key);
             if (hRef) CFRelease(hRef);
         }
     }
+    if (_nativeWidth <= 750) {
+        CGSize nb = [UIScreen mainScreen].nativeBounds.size;
+        if (nb.width > _nativeWidth && nb.height > 0) {
+            _nativeWidth = (NSInteger)nb.width;
+            _nativeHeight = (NSInteger)nb.height;
+        }
+    }
 }
 
 - (BOOL)allocateSurfaceWidth:(NSInteger)w

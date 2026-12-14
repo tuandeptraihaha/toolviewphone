@@ -215,10 +215,10 @@ class MainWindow(QMainWindow):
         self.fps_combo.setCurrentText("30 FPS")
         self.scale_combo = QComboBox()
         self.scale_combo.addItems(["35%", "50%", "75%", "100%"])
-        self.scale_combo.setCurrentText("50%")
+        self.scale_combo.setCurrentText("75%")
         self.qual_combo = QComboBox()
-        self.qual_combo.addItems(["40%", "65%", "85%"])
-        self.qual_combo.setCurrentText("65%")
+        self.qual_combo.addItems(["40%", "65%", "85%", "95%"])
+        self.qual_combo.setCurrentText("85%")
         q_row.addWidget(self.fps_combo)
         q_row.addWidget(self.scale_combo)
         q_row.addWidget(self.qual_combo)
@@ -520,14 +520,25 @@ class MainWindow(QMainWindow):
         client = self.clients.get(key)
         sw = self.screen_widgets.get(key)
         name = str(info.get("name", client.display_name if client else key))
-        model = str(info.get("model", ""))
+        raw_model = str(info.get("model", ""))
+        friendly = {
+            "iPhone11,6": "iPhone XS Max",
+            "iPhone11,4": "iPhone XS Max",
+            "iPhone11,2": "iPhone XS",
+            "iPhone11,8": "iPhone XR",
+        }.get(raw_model, raw_model)
         ios_v = str(info.get("ios_version", ""))
         if sw:
-            sw.title = f"{name} ({model} • iOS {ios_v})"
+            sw.title = f"{name} ({friendly} • iOS {ios_v})"
             sw.update()
+        if client:
+            fps = int(self.fps_combo.currentText().split()[0])
+            scale = int(self.scale_combo.currentText().rstrip("%")) / 100.0
+            qual = int(self.qual_combo.currentText().rstrip("%")) / 100.0
+            client.set_stream_config(fps=fps, scale=scale, quality=qual)
         self._rebuild_connected_list()
         self._relayout_viewports()
-        self.statusBar().showMessage(f"Đã kết nối: {name} ({key})")
+        self.statusBar().showMessage(f"Đã kết nối: {name} ({friendly} • {key})")
 
     def _on_client_disconnected(self, key: str, reason: str) -> None:
         client = self.clients.pop(key, None)

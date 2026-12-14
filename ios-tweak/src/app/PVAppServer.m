@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
@@ -46,6 +47,9 @@
 @property (nonatomic, assign, readwrite) BOOL running;
 @property (nonatomic, copy, readwrite) NSString *localStagingDir;
 @property (nonatomic, copy, readwrite) NSString *lastError;
+@property (nonatomic, assign) NSInteger targetFPS;
+@property (nonatomic, assign) CGFloat streamScale;
+@property (nonatomic, assign) CGFloat jpegQuality;
 @property (nonatomic, strong) dispatch_queue_t ioQueue;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, PVAppUpload *> *transfers;
 @property (nonatomic, assign) NSInteger lastClipCount;
@@ -62,6 +66,10 @@
     if (self) {
         _listenFD = -1;
         _udpFD = -1;
+        // High-clarity defaults tailored for @3x Super Retina screens like iPhone XS Max (1242x2688)
+        _targetFPS = 12;
+        _streamScale = 0.75;
+        _jpegQuality = 0.88;
         _ioQueue = dispatch_queue_create("com.phoneview.app.io", DISPATCH_QUEUE_SERIAL);
         _transfers = [NSMutableDictionary dictionary];
         _clientFDs = [NSMutableArray array];
@@ -96,17 +104,21 @@
 
 - (NSDictionary *)helloInfo {
     UIDevice *dev = [UIDevice currentDevice];
-    CGSize sz = [UIScreen mainScreen].bounds.size;
-    CGFloat sc = [UIScreen mainScreen].scale;
+    UIScreen *scr = [UIScreen mainScreen];
+    CGSize px = scr.nativeBounds.size;
+    if (px.width < 1.0 || px.height < 1.0) {
+        px = CGSizeMake(scr.bounds.size.width * scr.scale, scr.bounds.size.height * scr.scale);
+    }
     return @{
         @"name": dev.name ?: @"iPhone (ESign)",
         @"model": [self machineString],
         @"ios_version": dev.systemVersion ?: @"15.0",
-        @"width": @((NSInteger)(sz.width * sc)),
-        @"height": @((NSInteger)(sz.height * sc)),
-        @"fps": @(10),
-        @"scale": @(0.5),
-        @"quality": @(0.65),
+        @"width": @((NSInteger)px.width),
+        @"height": @((NSInteger)px.height),
+        @"screen_scale": @(scr.scale),
+        @"fps": @(_targetFPS),
+        @"scale": @(_streamScale),
+        @"quality": @(_jpegQuality),
         @"port": @(_port)
     };
 }
@@ -148,7 +160,6 @@
     [self startUDP];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
-        // Sending 1 multicast/broadcast UDP probe triggers iOS Local Network permission immediately without deprecated NSNetService
         int u = socket(AF_INET, SOCK_DGRAM, 0);
         if (u >= 0) {
             int bc = 1;
@@ -239,34 +250,46 @@
     }
 }
 
+- (UIWindow *)activeAppWindow {
+    UIWindow *win = nil;
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *scene = (UIWindowScene *)s;
+        for (UIWindow *candidate in scene.windows) {
+            if (candidate.isKeyWindow) return candidate;
+            if (!win) win = candidate;
+        }
+    }
+    return win;
+}
+
 - (NSData *)captureAppWindowJPEGWidth:(uint16_t *)outW height:(uint16_t *)outH {
     __block NSData *jpeg = nil;
     __block uint16_t w = 0, h = 0;
+    CGFloat scReq = _streamScale;
+    CGFloat q = _jpegQuality;
     void (^block)(void) = ^{
         @autoreleasepool {
             if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
-            UIWindow *win = nil;
-            for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
-                if (![s isKindOfClass:[UIWindowScene class]]) continue;
-                UIWindowScene *scene = (UIWindowScene *)s;
-                for (UIWindow *candidate in scene.windows) {
-                    if (candidate.isKeyWindow) { win = candidate; break; }
-                    if (!win) win = candidate;
-                }
-                if (win.isKeyWindow) break;
-            }
+            UIWindow *win = [self activeAppWindow];
             if (!win) return;
             CGSize bounds = win.bounds.size;
             if (bounds.width < 1.0 || bounds.height < 1.0) return;
+
+            CGFloat nativeScale = win.screen.scale > 0 ? win.screen.scale : [UIScreen mainScreen].scale;
+            // On @3x XS Max: scale=1.0 -> 3.0x (1242x2688), scale=0.75 -> 2.25x (931x2016), scale=0.5 -> 1.5x (621x1344)
+            CGFloat renderScale = fmax(1.25, fmin(nativeScale, nativeScale * scReq));
+
             UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-            fmt.scale = 1.0;
+            fmt.scale = renderScale;
+            fmt.opaque = YES;
             UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:bounds format:fmt];
             UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
                 [win drawViewHierarchyInRect:win.bounds afterScreenUpdates:NO];
             }];
-            w = (uint16_t)bounds.width;
-            h = (uint16_t)bounds.height;
-            jpeg = UIImageJPEGRepresentation(img, 0.65);
+            w = (uint16_t)lrint(bounds.width * renderScale);
+            h = (uint16_t)lrint(bounds.height * renderScale);
+            jpeg = UIImageJPEGRepresentation(img, q);
         }
     };
     if ([NSThread isMainThread]) block();
@@ -274,6 +297,59 @@
     if (outW) *outW = w;
     if (outH) *outH = h;
     return jpeg;
+}
+
+- (void)handleInAppGesture:(NSDictionary *)cmd {
+    NSString *kind = cmd[@"gesture"];
+    if (![kind isKindOfClass:[NSString class]]) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            UIWindow *win = [self activeAppWindow];
+            if (!win) return;
+            CGSize sz = win.bounds.size;
+            if ([kind isEqualToString:@"tap"] || [kind isEqualToString:@"long_press"]) {
+                CGFloat nx = [cmd[@"x"] doubleValue];
+                CGFloat ny = [cmd[@"y"] doubleValue];
+                CGPoint pt = CGPointMake(nx * sz.width, ny * sz.height);
+                UIView *hit = [win hitTest:pt withEvent:nil];
+                UIView *cur = hit;
+                while (cur) {
+                    if ([cur isKindOfClass:[UIControl class]]) {
+                        [(UIControl *)cur sendActionsForControlEvents:UIControlEventTouchUpInside];
+                        return;
+                    }
+                    if ([cur isKindOfClass:[UITableViewCell class]]) {
+                        UIView *sup = cur.superview;
+                        while (sup && ![sup isKindOfClass:[UITableView class]]) sup = sup.superview;
+                        if ([sup isKindOfClass:[UITableView class]]) {
+                            UITableView *tv = (UITableView *)sup;
+                            NSIndexPath *ip = [tv indexPathForCell:(UITableViewCell *)cur];
+                            if (ip && [tv.delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
+                                [tv.delegate tableView:tv didSelectRowAtIndexPath:ip];
+                            }
+                        }
+                        return;
+                    }
+                    cur = cur.superview;
+                }
+            } else if ([kind isEqualToString:@"swipe"]) {
+                CGFloat x1 = [cmd[@"x1"] doubleValue] * sz.width;
+                CGFloat y1 = [cmd[@"y1"] doubleValue] * sz.height;
+                CGFloat y2 = [cmd[@"y2"] doubleValue] * sz.height;
+                CGFloat dy = y2 - y1;
+                UIView *hit = [win hitTest:CGPointMake(x1, y1) withEvent:nil];
+                UIView *cur = hit;
+                while (cur && ![cur isKindOfClass:[UIScrollView class]]) cur = cur.superview;
+                if ([cur isKindOfClass:[UIScrollView class]]) {
+                    UIScrollView *sv = (UIScrollView *)cur;
+                    CGFloat maxY = fmax(0.0, sv.contentSize.height - sv.bounds.size.height);
+                    CGFloat newY = fmax(0.0, fmin(maxY, sv.contentOffset.y - dy));
+                    [sv setContentOffset:CGPointMake(sv.contentOffset.x, newY) animated:YES];
+                }
+            }
+        } @catch (NSException *ex) {
+        }
+    });
 }
 
 - (void)handleClient:(int)cfd {
@@ -294,11 +370,17 @@
     };
 
     sendPkt(PVEncodeJSONPacket(PVMsgHelloInfo, [self helloInfo]));
-    sendPkt(PVEncodeJSONPacket(PVMsgStatusLog, @{ @"message": @"ESign Sandbox Mode (Video Push + Clipboard)" }));
+    UIScreen *scr = [UIScreen mainScreen];
+    NSString *modeMsg = [NSString stringWithFormat:@"ESign Mode (%@ @%.0fx %ldx%ld)",
+                         [self machineString], scr.scale,
+                         (long)scr.nativeBounds.size.width, (long)scr.nativeBounds.size.height];
+    sendPkt(PVEncodeJSONPacket(PVMsgStatusLog, @{ @"message": modeMsg }));
 
-    // Lightweight UI preview stream at 4 FPS
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         while (self.running && active) {
+            NSInteger fps = MAX(1, MIN(30, self.targetFPS));
+            useconds_t intervalUs = (useconds_t)(1000000 / fps);
+            CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
             @autoreleasepool {
                 uint16_t w = 0, h = 0;
                 NSData *jpg = [self captureAppWindowJPEGWidth:&w height:&h];
@@ -313,7 +395,12 @@
                     if (!sendPkt(PVEncodePacket(PVMsgVideoFrame, payload))) break;
                 }
             }
-            usleep(250000);
+            useconds_t spentUs = (useconds_t)((CFAbsoluteTimeGetCurrent() - t0) * 1000000.0);
+            if (spentUs < intervalUs) {
+                usleep(intervalUs - spentUs);
+            } else {
+                usleep(10000);
+            }
         }
     });
 
@@ -376,6 +463,18 @@
         case PVMsgPing:
             sendPkt(PVEncodePacket(PVMsgPong, payload));
             break;
+        case PVMsgStreamConfig: {
+            NSDictionary *d = PVDecodeJSON(payload);
+            if (d[@"fps"]) self.targetFPS = MAX(1, MIN(30, [d[@"fps"] integerValue]));
+            if (d[@"scale"]) self.streamScale = fmax(0.35, fmin(1.0, [d[@"scale"] doubleValue]));
+            if (d[@"quality"]) self.jpegQuality = fmax(0.30, fmin(0.95, [d[@"quality"] doubleValue]));
+            break;
+        }
+        case PVMsgGestureCmd: {
+            NSDictionary *d = PVDecodeJSON(payload);
+            [self handleInAppGesture:d];
+            break;
+        }
         case PVMsgClipboardSync: {
             NSDictionary *d = PVDecodeJSON(payload);
             NSString *txt = d[@"text"];
