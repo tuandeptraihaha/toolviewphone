@@ -1,0 +1,20 @@
+{
+  "minVersion": "0.1",
+  "class": "DepictionTabView",
+  "tabs": [
+    {
+      "tabname": "Details",
+      "class": "DepictionStackView",
+      "views": [
+        {
+          "class": "DepictionHeaderView",
+          "title": "PhoneView Remote & Video Push"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "View and control your jailbroken iOS device from your Windows/macOS/Linux PC over USB or Wi-Fi.\n\n- Live screen streaming (adjustable FPS, scale, quality)\n- Mouse click & drag touch injection, scroll, Home/Lock/Switcher/Volume\n- Single & batch multi-video upload straight to Photos Camera Roll\n- Supports both Rootless (/var/jb) and Rootful jailbreaks (iOS 14 - 17+)"
+        }
+      ]
+    }
+  ]
+}

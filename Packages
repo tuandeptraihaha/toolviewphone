@@ -1,0 +1,34 @@
+Package: com.phoneview.ios
+Version: 1.0.19
+Architecture: iphoneos-arm64
+Maintainer: PhoneView <dev@phoneview.local>
+Installed-Size: 708
+Depends: mobilesubstrate (>= 0.9.5000) | firmware (>= 14.0)
+Filename: ./debs/com.phoneview.ios_1.0.19_iphoneos-arm64.deb
+Size: 75788
+MD5sum: 4c71a6404740e4d69829cbd66517ab56
+SHA1: 3b40ea0e22af2cb2da915b0e224e438782d53693
+SHA256: a94ab92de46f7fbada5d0ea9d2920d52d9c3b84abd80646feb2a77bc8a560b7e
+Section: Utilities
+Description: View and control iOS screen from PC over USB/Wi-Fi with batch video upload to Camera Roll.
+Author: PhoneView
+Name: PhoneView Remote & Video Push
+Sileodepiction: https://raw.githubusercontent.com/tuandeptraihaha/toolviewphone/gh-pages/depiction.json
+
+Package: com.phoneview.ios
+Version: 1.0.19
+Architecture: iphoneos-arm
+Maintainer: PhoneView <dev@phoneview.local>
+Installed-Size: 708
+Depends: mobilesubstrate (>= 0.9.5000) | firmware (>= 14.0)
+Filename: ./debs/com.phoneview.ios_1.0.19_iphoneos-arm.deb
+Size: 75654
+MD5sum: 7e2965a6655e9e6fe9ca08243d5e0f60
+SHA1: dcb610b778f08b3b7f931d02a707cc1dffd9cf92
+SHA256: 4943d746b707b3f137a102034289963e037844defff6f105d349dec6f0bda673
+Section: Utilities
+Description: View and control iOS screen from PC over USB/Wi-Fi with batch video upload to Camera Roll.
+Author: PhoneView
+Name: PhoneView Remote & Video Push
+Sileodepiction: https://raw.githubusercontent.com/tuandeptraihaha/toolviewphone/gh-pages/depiction.json
+
