@@ -161,22 +161,22 @@
 }
 
 - (void)refreshState {
-    BOOL daemonAlive = [self isDaemonAlive];
-    if (daemonAlive) {
-        if (self.appServer.running) {
-            [self.appServer stop];
-        }
-        self.statusLabel.text = @"RootHide Daemon: ONLINE (Port 27183)";
-        self.statusLabel.textColor = [UIColor colorWithRed:0.3 green:0.9 blue:0.5 alpha:1.0];
+    BOOL daemonAlive = NO;
+    if (self.appServer.running) {
+        // Keep in-app ESign server running; never probe 127.0.0.1:27183 against ourselves!
+        self.statusLabel.text = [NSString stringWithFormat:@"ESign App Mode: ONLINE (%ld connected)", (long)self.appServer.connectedClients];
+        self.statusLabel.textColor = [UIColor colorWithRed:0.38 green:0.75 blue:1.0 alpha:1.0];
     } else {
-        if (!self.appServer.running) {
-            [self.appServer startOnPort:27183];
-        }
-        if (self.appServer.running) {
-            self.statusLabel.text = @"ESign App Mode: ONLINE (Video Push + Clipboard)";
+        daemonAlive = [self isDaemonAlive];
+        if (daemonAlive) {
+            self.statusLabel.text = @"RootHide Daemon: ONLINE (Port 27183)";
+            self.statusLabel.textColor = [UIColor colorWithRed:0.3 green:0.9 blue:0.5 alpha:1.0];
+        } else if ([self.appServer startOnPort:27183]) {
+            self.statusLabel.text = [NSString stringWithFormat:@"ESign App Mode: ONLINE (%ld connected)", (long)self.appServer.connectedClients];
             self.statusLabel.textColor = [UIColor colorWithRed:0.38 green:0.75 blue:1.0 alpha:1.0];
         } else {
-            self.statusLabel.text = @"Service: OFFLINE (Check Local Network)";
+            NSString *err = self.appServer.lastError.length ? self.appServer.lastError : @"Check Local Network permission";
+            self.statusLabel.text = [NSString stringWithFormat:@"Service OFFLINE: %@", err];
             self.statusLabel.textColor = [UIColor colorWithRed:1.0 green:0.4 blue:0.4 alpha:1.0];
         }
     }

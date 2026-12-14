@@ -45,6 +45,7 @@
 @property (nonatomic, assign) uint16_t port;
 @property (nonatomic, assign, readwrite) BOOL running;
 @property (nonatomic, copy, readwrite) NSString *localStagingDir;
+@property (nonatomic, copy, readwrite) NSString *lastError;
 @property (nonatomic, strong) dispatch_queue_t ioQueue;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, PVAppUpload *> *transfers;
 @property (nonatomic, assign) NSInteger lastClipCount;
@@ -52,6 +53,7 @@
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *clientFDs;
 @property (nonatomic, strong) NSLock *clientsLock;
 @property (nonatomic, strong) NSTimer *clipTimer;
+@property (nonatomic, strong) NSNetService *netService;
 @end
 
 @implementation PVAppServer
@@ -110,13 +112,24 @@
     };
 }
 
+- (NSInteger)connectedClients {
+    [_clientsLock lock];
+    NSInteger c = (NSInteger)_clientFDs.count;
+    [_clientsLock unlock];
+    return c;
+}
+
 - (BOOL)startOnPort:(uint16_t)port {
     if (_running) return YES;
     signal(SIGPIPE, SIG_IGN);
     _port = port ?: PV_DEFAULT_PORT;
+    _lastError = @"";
 
     _listenFD = socket(AF_INET, SOCK_STREAM, 0);
-    if (_listenFD < 0) return NO;
+    if (_listenFD < 0) {
+        _lastError = [NSString stringWithFormat:@"socket err %d", errno];
+        return NO;
+    }
     int yes = 1;
     setsockopt(_listenFD, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
@@ -126,6 +139,7 @@
     addr.sin_addr.s_addr = INADDR_ANY;
 
     if (bind(_listenFD, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(_listenFD, 8) != 0) {
+        _lastError = [NSString stringWithFormat:@"bind/listen err %d (%s)", errno, strerror(errno)];
         close(_listenFD);
         _listenFD = -1;
         return NO;
@@ -135,6 +149,10 @@
     [self startUDP];
 
     dispatch_async(dispatch_get_main_queue(), ^{
+        // Publishing Bonjour service prompts iOS Local Network permission immediately on non-jailbroken iOS 14+
+        self.netService = [[NSNetService alloc] initWithDomain:@"local." type:@"_phoneview._tcp." name:[UIDevice currentDevice].name port:self.port];
+        [self.netService publish];
+
         self.lastClipCount = [UIPasteboard generalPasteboard].changeCount;
         self.lastClipText = [UIPasteboard generalPasteboard].string ?: @"";
         self.clipTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(pollClipboard) userInfo:nil repeats:YES];
@@ -215,6 +233,7 @@
     __block uint16_t w = 0, h = 0;
     void (^block)(void) = ^{
         @autoreleasepool {
+            if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
             UIWindow *win = nil;
             for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
                 if (![s isKindOfClass:[UIWindowScene class]]) continue;
@@ -462,6 +481,8 @@
     dispatch_async(dispatch_get_main_queue(), ^{
         [self.clipTimer invalidate];
         self.clipTimer = nil;
+        [self.netService stop];
+        self.netService = nil;
     });
     if (_listenFD >= 0) { close(_listenFD); _listenFD = -1; }
     if (_udpFD >= 0) { close(_udpFD); _udpFD = -1; }
