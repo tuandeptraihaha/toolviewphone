@@ -37,13 +37,21 @@ jobs:
           STAGE="$(mktemp -d)"
           mkdir -p "$STAGE/Payload/PhoneView.app" dist-ipa
 
+          LD64_BIN="$(command -v ld64.lld || command -v ld64.lld-18 || true)"
+          echo "Using ld64: $LD64_BIN"
           clang -target arm64-apple-ios14.0 \
             -isysroot "$SDK" \
+            -F"$SDK/System/Library/Frameworks" \
+            -L"$SDK/usr/lib" \
             -fobjc-arc -O2 -Wall \
             -Isrc/common \
-            -fuse-ld=lld \
+            --ld-path="$LD64_BIN" \
+            -Wl,-arch,arm64 \
             -Wl,-platform_version,ios,14.0,16.5 \
-            -lobjc \
+            -Wl,-syslibroot,"$SDK" \
+            -lobjc -lSystem \
+            -framework CoreFoundation \
+            -framework CoreGraphics \
             -framework UIKit \
             -framework Foundation \
             -framework Photos \
