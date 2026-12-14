@@ -55,13 +55,7 @@ jobs:
           chmod 0755 "$STAGE/Payload/PhoneView.app/PhoneView"
           file "$STAGE/Payload/PhoneView.app/PhoneView"
 
-          python3 -c '
-import plistlib
-with open("src/app/Info.plist", "rb") as f:
-    pl = plistlib.load(f)
-with open("'"$STAGE"'/Payload/PhoneView.app/Info.plist", "wb") as f:
-    plistlib.dump(pl, f, fmt=plistlib.FMT_BINARY)
-'
+          python3 -c "import plistlib; pl=plistlib.load(open('src/app/Info.plist','rb')); plistlib.dump(pl, open('${STAGE}/Payload/PhoneView.app/Info.plist','wb'), fmt=plistlib.FMT_BINARY)"
           (cd "$STAGE" && zip -qry "$STAGE/PhoneView.ipa" Payload)
           python3 -m zipfile -l "$STAGE/PhoneView.ipa"
           cp "$STAGE/PhoneView.ipa" dist-ipa/PhoneView.ipa
