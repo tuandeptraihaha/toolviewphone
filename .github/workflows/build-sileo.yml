@@ -41,11 +41,13 @@ jobs:
           make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
           cp packages/*.deb dist-debs/
 
-          # Package standalone ESign/TrollStore .ipa from Theos-staged PhoneView.app (includes Info.plist)
-          APP_DIR="$(find .theos/_ -maxdepth 6 -name "PhoneView.app" -type d | head -n 1)"
+          # Package standalone ESign/TrollStore .ipa directly from the built rootless .deb bundle
+          IPA_STAGE="$(mktemp -d)"
+          mkdir -p "$IPA_STAGE/deb" "$IPA_STAGE/Payload"
+          DEB_ARM64="$(ls -1 dist-debs/*iphoneos-arm64.deb | head -n 1)"
+          dpkg-deb -x "$DEB_ARM64" "$IPA_STAGE/deb"
+          APP_DIR="$(find "$IPA_STAGE/deb" -name "PhoneView.app" -type d | head -n 1)"
           if [ -n "$APP_DIR" ] && [ -f "$APP_DIR/Info.plist" ] && [ -f "$APP_DIR/PhoneView" ]; then
-            IPA_STAGE="$(mktemp -d)"
-            mkdir -p "$IPA_STAGE/Payload"
             cp -R "$APP_DIR" "$IPA_STAGE/Payload/PhoneView.app"
             rm -rf "$IPA_STAGE/Payload/PhoneView.app/_CodeSignature" "$IPA_STAGE/Payload/PhoneView.app/"*.dSYM
             find "$IPA_STAGE/Payload/PhoneView.app" \( -name ".DS_Store" -o -name "._*" \) -delete || true
@@ -56,8 +58,9 @@ jobs:
             cp "$IPA_STAGE/PhoneView.ipa" dist-ipa/PhoneView.ipa
             rm -rf "$IPA_STAGE"
           else
-            echo "ERROR: Staged PhoneView.app with Info.plist not found" >&2
-            find .theos/_ -maxdepth 6 || true
+            echo "ERROR: PhoneView.app with Info.plist not found inside $DEB_ARM64" >&2
+            find "$IPA_STAGE/deb" -maxdepth 5 || true
+            rm -rf "$IPA_STAGE"
             exit 1
           fi
 
