@@ -1,0 +1,105 @@
+name: Build Standalone iOS IPA (Fast Ubuntu)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'ios-tweak/src/app/**'
+      - '.github/workflows/build-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build-ipa:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install LLVM Clang, LLD, and plist/zip tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm zip unzip python3 file
+
+      - name: Fetch iPhoneOS 16.5 SDK
+        run: |
+          git clone --depth=1 https://github.com/theos/sdks.git "${{ runner.temp }}/sdks"
+          ls -la "${{ runner.temp }}/sdks"
+
+      - name: Compile PhoneView.app and package PhoneView.ipa
+        working-directory: ios-tweak
+        run: |
+          SDK="${{ runner.temp }}/sdks/iPhoneOS16.5.sdk"
+          STAGE="$(mktemp -d)"
+          mkdir -p "$STAGE/Payload/PhoneView.app" dist-ipa
+
+          clang -target arm64-apple-ios14.0 \
+            -isysroot "$SDK" \
+            -fobjc-arc -O2 -Wall \
+            -Isrc/common \
+            -fuse-ld=lld \
+            -Wl,-platform_version,ios,14.0,16.5 \
+            -lobjc \
+            -framework UIKit \
+            -framework Foundation \
+            -framework Photos \
+            -framework AVKit \
+            -framework AVFoundation \
+            src/app/main.m src/app/AppDelegate.m src/app/ViewController.m src/app/PVAppServer.m \
+            -o "$STAGE/Payload/PhoneView.app/PhoneView"
+
+          chmod 0755 "$STAGE/Payload/PhoneView.app/PhoneView"
+          file "$STAGE/Payload/PhoneView.app/PhoneView"
+
+          python3 -c '
+import plistlib
+with open("src/app/Info.plist", "rb") as f:
+    pl = plistlib.load(f)
+with open("'"$STAGE"'/Payload/PhoneView.app/Info.plist", "wb") as f:
+    plistlib.dump(pl, f, fmt=plistlib.FMT_BINARY)
+'
+          (cd "$STAGE" && zip -qry "$STAGE/PhoneView.ipa" Payload)
+          python3 -m zipfile -l "$STAGE/PhoneView.ipa"
+          cp "$STAGE/PhoneView.ipa" dist-ipa/PhoneView.ipa
+          rm -rf "$STAGE"
+
+      - name: Update PhoneView.ipa on gh-pages and Pages artifact
+        run: |
+          rm -rf site-gh
+          git clone --depth=1 -b gh-pages "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" site-gh || mkdir -p site-gh
+          cp -f ios-tweak/dist-ipa/PhoneView.ipa site-gh/PhoneView.ipa
+          cd site-gh
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add PhoneView.ipa
+          if ! git diff --cached --quiet; then
+            git commit -m "Update PhoneView.ipa (${{ github.sha }})"
+            git push origin HEAD:gh-pages
+          fi
+
+      - name: Upload .ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phoneview-ipa
+          path: ios-tweak/dist-ipa/PhoneView.ipa
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site-gh
+
+  deploy-pages:
+    needs: build-ipa
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy updated Pages site
+        id: deployment
+        uses: actions/deploy-pages@v4
